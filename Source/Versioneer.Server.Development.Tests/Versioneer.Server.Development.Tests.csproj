@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Versioneer.Server\Versioneer.Server.csproj" />
+    <ProjectReference Include="..\Versioneer.Cli\Versioneer.Cli.csproj" />
+    <ProjectReference Include="..\Versioneer.Development.Testing\Versioneer.Development.Testing.csproj" />
+  </ItemGroup>
+</Project>

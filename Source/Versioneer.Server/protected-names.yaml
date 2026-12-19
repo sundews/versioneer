@@ -1,0 +1,301 @@
+# Protected names: well-known name patterns that may only be claimed by
+#   - an organization that has verified one of the listed "domains" (DNS TXT), by an owner with a
+#     verified email at that domain, or
+#   - an owner of one of the listed "githubOrgs" (pinned by numeric org ID when the list is loaded),
+#     for open-source projects without their own domain.
+# Each entry needs "domains", "githubOrgs", or both. See Documentation/implementation-plan.md §6.3.
+#
+# Pattern rules:
+#   - Matched case-insensitively, after the ecosystem's name normalization.
+#   - Distinctive brand names use "Brand*". Generic words use a separator ("System.*", "Google.*"),
+#     so that ordinary names are not blocked.
+#   - npm uses scopes ("@scope/*") and plain names. cargo uses "-" / "_" (treated as the same).
+#   - "patterns" is keyed by ecosystem (nuget, npm, cargo, ...). The key "all" applies to every ecosystem.
+#
+# Self-hosted instances can extend or replace this list (Versioneer:ProtectedNames:Files),
+# or disable it (Versioneer:ProtectedNames:Enabled=false).
+#
+# A pattern blocks new claims by accounts that haven't verified the domain. An account that proves
+# registry ownership of an EXISTING package matching a pattern (e.g. a community wrapper) may still
+# claim that exact name (Documentation/implementation-plan.md §6.3).
+#
+# STATUS: reviewed 2026-11-26. Cross-check against nuget.org's verified ID prefixes before the public launch.
+
+version: 1
+entries:
+
+  # --- Platform and cloud vendors -----------------------------------------------------------
+  - name: Microsoft
+    domains: [microsoft.com]
+    patterns:
+      nuget: ["Microsoft*", "System.*", "Azure.*", "WindowsAzure.*", "Windows.*", "NuGet*", "MSBuild*",
+              "Xamarin*"]
+      npm:   ["@microsoft/*", "@azure/*", "@types/*", "@fluentui/*", "@vscode/*", "typescript"]
+      cargo: ["azure_*", "windows-*", "windows", "windows-sys"]
+
+  - name: Google
+    domains: [google.com]
+    patterns:
+      nuget: ["Google.*", "FirebaseAdmin"]
+      npm:   ["@google-cloud/*", "@angular/*", "@firebase/*", "firebase", "@googlemaps/*"]
+      cargo: ["google-cloud-*"]
+
+  - name: Amazon Web Services
+    domains: [amazon.com]
+    patterns:
+      nuget: ["AWSSDK*", "Amazon.*", "AWS.*"]
+      npm:   ["@aws-sdk/*", "@aws-cdk/*", "aws-cdk-lib", "aws-sdk", "@aws-amplify/*", "aws-amplify"]
+      cargo: ["aws-sdk-*", "aws-config", "aws-smithy-*", "aws-types"]
+
+  - name: Meta
+    domains: [meta.com, fb.com]
+    patterns:
+      nuget: ["Facebook*"]
+      npm:   ["@facebook/*", "react", "react-dom", "react-native"]
+
+  - name: Oracle
+    domains: [oracle.com]
+    patterns:
+      nuget: ["Oracle*", "MySql.*"]
+      npm:   ["oracledb", "@oracle/*"]
+
+  - name: IBM
+    domains: [ibm.com]
+    patterns:
+      all: ["IBM*"]
+
+  - name: Red Hat
+    domains: [redhat.com]
+    patterns:
+      all: ["RedHat*"]
+
+  - name: Intel
+    domains: [intel.com]
+    patterns:
+      all: ["Intel.*"]
+
+  - name: NVIDIA
+    domains: [nvidia.com]
+    patterns:
+      all: ["NVIDIA*"]
+
+  - name: Cisco
+    domains: [cisco.com]
+    patterns:
+      all: ["Cisco*"]
+
+  - name: VMware / Broadcom
+    domains: [vmware.com, broadcom.com]
+    patterns:
+      all: ["VMware*"]
+
+  - name: SAP
+    domains: [sap.com]
+    patterns:
+      nuget: ["SAP.*"]
+      npm:   ["@sap/*", "@ui5/*"]
+
+  - name: Salesforce
+    domains: [salesforce.com]
+    patterns:
+      all: ["Salesforce*"]
+      npm: ["@salesforce/*", "@slack/*"]
+
+  - name: Adobe
+    domains: [adobe.com]
+    patterns:
+      all: ["Adobe*"]
+      npm: ["@adobe/*"]
+
+  - name: Cloudflare
+    domains: [cloudflare.com]
+    patterns:
+      all: ["Cloudflare*"]
+      npm: ["@cloudflare/*", "wrangler"]
+
+  # --- Developer platforms and tools --------------------------------------------------------
+  - name: GitHub
+    domains: [github.com]
+    patterns:
+      all: ["GitHub*", "Octokit*"]
+      npm: ["@github/*", "@octokit/*", "@actions/*"]
+
+  - name: GitLab
+    domains: [gitlab.com]
+    patterns:
+      all: ["GitLab*"]
+      npm: ["@gitlab/*"]
+
+  - name: Atlassian
+    domains: [atlassian.com]
+    patterns:
+      all: ["Atlassian*"]
+      npm: ["@atlaskit/*", "@atlassian/*"]
+
+  - name: JetBrains
+    domains: [jetbrains.com]
+    patterns:
+      all: ["JetBrains*"]
+      npm: ["@jetbrains/*"]
+
+  - name: Docker
+    domains: [docker.com]
+    patterns:
+      npm: ["@docker/*"]
+
+  - name: HashiCorp
+    domains: [hashicorp.com]
+    patterns:
+      all: ["HashiCorp*"]
+      npm: ["@hashicorp/*"]
+
+  - name: Vercel
+    domains: [vercel.com]
+    patterns:
+      npm: ["@vercel/*", "next", "vercel"]
+
+  # --- Commercial SDK vendors -----------------------------------------------------------------
+  - name: Stripe
+    domains: [stripe.com]
+    patterns:
+      all: ["Stripe*"]
+      npm: ["@stripe/*", "stripe"]
+
+  - name: Twilio
+    domains: [twilio.com]
+    patterns:
+      all: ["Twilio*", "SendGrid*"]
+      npm: ["@twilio/*", "@sendgrid/*", "twilio"]
+
+  - name: PayPal
+    domains: [paypal.com]
+    patterns:
+      all: ["PayPal*"]
+      npm: ["@paypal/*"]
+
+  - name: Shopify
+    domains: [shopify.com]
+    patterns:
+      all: ["Shopify*"]
+      npm: ["@shopify/*"]
+
+  - name: Okta / Auth0
+    domains: [okta.com]
+    patterns:
+      all: ["Okta*", "Auth0*"]
+      npm: ["@okta/*", "@auth0/*"]
+
+  - name: Sentry
+    domains: [sentry.io]
+    patterns:
+      all: ["Sentry*"]
+      npm: ["@sentry/*"]
+
+  - name: Datadog
+    domains: [datadoghq.com]
+    patterns:
+      all: ["Datadog*"]
+      npm: ["@datadog/*", "dd-trace"]
+
+  - name: Elastic
+    domains: [elastic.co]
+    patterns:
+      all: ["Elastic.*", "Elasticsearch*"]
+      npm: ["@elastic/*"]
+
+  - name: MongoDB
+    domains: [mongodb.com]
+    patterns:
+      all: ["MongoDB*"]
+      npm: ["mongodb", "@mongodb-js/*"]
+
+  - name: Redis
+    domains: [redis.com, redis.io]
+    patterns:
+      nuget: ["NRedisStack*", "Redis.OM*"]
+      npm:   ["@redis/*", "redis"]
+
+  - name: Confluent
+    domains: [confluent.io]
+    patterns:
+      all: ["Confluent*"]
+
+  - name: Stack Overflow (StackExchange.Redis)
+    domains: [stackoverflow.com]
+    patterns:
+      nuget: ["StackExchange.*"]
+
+  - name: Progress / Telerik
+    domains: [progress.com, telerik.com]
+    patterns:
+      all: ["Telerik*", "Progress.*", "Kendo*"]
+      npm: ["@progress/*"]
+
+  - name: DevExpress
+    domains: [devexpress.com]
+    patterns:
+      all: ["DevExpress*"]
+      npm: ["devextreme", "@devexpress/*"]
+
+  - name: Syncfusion
+    domains: [syncfusion.com]
+    patterns:
+      all: ["Syncfusion*"]
+      npm: ["@syncfusion/*"]
+
+  # --- Foundations and well-known open-source projects with their own domains ---------------
+  - name: Apache Software Foundation
+    domains: [apache.org]
+    patterns:
+      all: ["Apache.*", "log4net"]
+
+  - name: Mozilla
+    domains: [mozilla.org]
+    patterns:
+      all: ["Mozilla*"]
+
+  - name: Newtonsoft (Json.NET)
+    domains: [newtonsoft.com]
+    patterns:
+      nuget: ["Newtonsoft*"]
+
+  - name: Serilog
+    domains: [serilog.net]
+    patterns:
+      nuget: ["Serilog*"]
+
+  - name: NLog
+    domains: [nlog-project.org]
+    patterns:
+      nuget: ["NLog*"]
+
+  - name: Npgsql
+    domains: [npgsql.org]
+    patterns:
+      nuget: ["Npgsql*"]
+
+  - name: NUnit
+    domains: [nunit.org]
+    patterns:
+      nuget: ["NUnit*"]
+
+  - name: xUnit.net
+    domains: [xunit.net]
+    patterns:
+      nuget: ["xunit*"]
+
+  - name: Castle Project
+    domains: [castleproject.org]
+    patterns:
+      nuget: ["Castle.*"]
+
+  - name: Avalonia
+    domains: [avaloniaui.net]
+    patterns:
+      nuget: ["Avalonia*"]
+
+  - name: gRPC
+    domains: [grpc.io, google.com]
+    patterns:
+      nuget: ["Grpc.*"]
+      npm:   ["@grpc/*"]

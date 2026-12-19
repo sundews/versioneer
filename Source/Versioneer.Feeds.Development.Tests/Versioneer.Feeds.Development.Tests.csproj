@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="..\Versioneer.Feeds\Versioneer.Feeds.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- Registry responses recorded for the source tests (ADR 0016): no network in tests. -->
+    <None Include="Recorded\**\*" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,30 @@
+<Solution>
+  <Folder Name="/Build/">
+    <File Path="../.github/workflows/dotnet.yml" />
+    <File Path="../README.md" />
+    <File Path=".editorconfig" />
+    <File Path="Build/Test-AotSmoke.ps1" />
+    <File Path="Build/stylecop.json" />
+    <File Path="Directory.Build.props" />
+    <File Path="Directory.Build.targets" />
+    <File Path="Directory.Packages.props" />
+    <File Path="global.json" />
+    <File Path="NuGet.config" />
+  </Folder>
+  <Folder Name="/Build/Development/">
+    <File Path="Build/Development/stylecop.json" />
+  </Folder>
+  <Project Path="Versioneer.Cli/Versioneer.Cli.csproj" />
+  <Project Path="Versioneer.Client.Development.Tests/Versioneer.Client.Development.Tests.csproj" />
+  <Project Path="Versioneer.Client/Versioneer.Client.csproj" />
+  <Project Path="Versioneer.Development.AotSpike/Versioneer.Development.AotSpike.csproj" />
+  <Project Path="Versioneer.Development.Testing/Versioneer.Development.Testing.csproj" />
+  <Project Path="Versioneer.Domain.Development.Tests/Versioneer.Domain.Development.Tests.csproj" />
+  <Project Path="Versioneer.Domain/Versioneer.Domain.csproj" />
+  <Project Path="Versioneer.Feeds.Development.Tests/Versioneer.Feeds.Development.Tests.csproj" />
+  <Project Path="Versioneer.Feeds/Versioneer.Feeds.csproj" />
+  <Project Path="Versioneer.Infrastructure.Development.Tests/Versioneer.Infrastructure.Development.Tests.csproj" />
+  <Project Path="Versioneer.Infrastructure/Versioneer.Infrastructure.csproj" />
+  <Project Path="Versioneer.Server.Development.Tests/Versioneer.Server.Development.Tests.csproj" />
+  <Project Path="Versioneer.Server/Versioneer.Server.csproj" />
+</Solution>

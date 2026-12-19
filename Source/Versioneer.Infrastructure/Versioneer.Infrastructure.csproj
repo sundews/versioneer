@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+    <IsAotCompatible>true</IsAotCompatible>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Npgsql" />
+    <PackageReference Include="YamlDotNet" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Versioneer.Domain\Versioneer.Domain.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- Applied in name order by MigrationRunner. Never edit a migration that has shipped; add a new one. -->
+    <EmbeddedResource Include="Migrations\*.sql" LogicalName="Versioneer.Migrations.%(Filename)%(Extension)" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Versioneer.Infrastructure.Development.Tests" />
+  </ItemGroup>
+</Project>

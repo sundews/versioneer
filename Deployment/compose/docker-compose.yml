@@ -1,0 +1,58 @@
+# Versioneer and PostgreSQL on one machine (plan §12). Put a reverse proxy with TLS in front of port 8080; see
+# Documentation/self-hosting.md for creating the secrets, upgrades and backups.
+#
+#   docker compose up -d --wait
+#
+# VERSIONEER_IMAGE picks another image (default: the latest release), VERSIONEER_PUBLIC_URL sets the server's public
+# URL, the issuer of its tokens; both can go in a .env file next to this one.
+name: versioneer
+
+services:
+  postgres:
+    image: postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: versioneer
+      POSTGRES_USER: versioneer
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres-password
+    secrets:
+      - postgres-password
+    volumes:
+      - postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U versioneer -d versioneer"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  versioneer:
+    image: ${VERSIONEER_IMAGE:-ghcr.io/sundews/versioneer:latest}
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      Versioneer__PublicUrl: ${VERSIONEER_PUBLIC_URL:-}
+    # Each secret is a configuration key: the file name is the key with __ for ':' (SecretFiles in the server).
+    secrets:
+      - source: connection-string
+        target: ConnectionStrings__Versioneer
+      - source: signing-key
+        target: Versioneer__Auth__SigningKey
+      - source: admin-public-key
+        target: Versioneer__Admin__PublicKey
+
+secrets:
+  postgres-password:
+    file: ./secrets/postgres-password
+  connection-string:
+    file: ./secrets/connection-string
+  signing-key:
+    file: ./secrets/signing.pem
+  admin-public-key:
+    file: ./secrets/admin.pub
+
+volumes:
+  postgres:

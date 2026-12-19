@@ -1,0 +1,11 @@
+**/bin/
+**/obj/
+**/TestResults/
+**/.vs/
+**/*.user
+.git/
+.github/
+.local/
+artifacts/
+Deployment/
+Documentation/

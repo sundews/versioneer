@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+    <IsAotCompatible>true</IsAotCompatible>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="YamlDotNet" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Versioneer.Domain\Versioneer.Domain.csproj" />
+    <ProjectReference Include="..\Versioneer.Feeds\Versioneer.Feeds.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="vnr" />
+    <InternalsVisibleTo Include="Versioneer.Client.Development.Tests" />
+    <InternalsVisibleTo Include="Versioneer.Server.Development.Tests" />
+  </ItemGroup>
+</Project>

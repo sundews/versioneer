@@ -1,0 +1,286 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - '**'
+    tags:
+      - "release*"
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      publish-image:
+        description: Push the server image to GHCR
+        type: boolean
+        default: true
+
+concurrency:
+  group: ${{ github.ref == 'refs/tags/release' && github.ref || github.run_id }}
+
+# Builds, tests (including the PostgreSQL tests), publishes the server and vnr with Native AOT and smoke-tests them,
+# packs the vnr dotnet tool for each RID, builds and smoke-tests the server image for amd64 and arm64, and checks the
+# deployment templates. The image is pushed to GHCR (with an SBOM, provenance and a cosign signature) only for a
+# release tag or a manual run; the tool packages are build artifacts.
+env:
+  IMAGE: ghcr.io/${{ github.repository }}
+  PUBLISH_IMAGE: ${{ (github.event_name == 'workflow_dispatch' && inputs.publish-image) || startsWith(github.ref, 'refs/tags/release') }}
+
+jobs:
+  build:
+    name: .NET
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    env:
+      solutionPath: ./Source/Versioneer.slnx
+      VERSIONEER_TEST_POSTGRES: 'Host=127.0.0.1;Port=5432;Username=postgres;Password=root;Database=postgres'
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v7
+    - name: Setup .NET
+      uses: actions/setup-dotnet@v6
+      with:
+        dotnet-version: |
+            11.x.x
+    - name: Start PostgreSQL
+      # The Windows runner image has PostgreSQL installed but stopped (user postgres, password root).
+      run: |
+        $pgService = Get-Service -Name postgresql*
+        Set-Service -InputObject $pgService -Status running -StartupType automatic
+        & "$env:PGBIN\pg_isready" --host 127.0.0.1 --timeout 30
+    - name: Restore
+      run: dotnet restore ${{ env.solutionPath }} --verbosity normal
+    - name: Build
+      run: dotnet build ${{ env.solutionPath }} --verbosity normal --configuration Release --no-restore -p:"ContinuousIntegrationBuild=true"
+    - name: Test
+      # From Source/, where global.json selects Microsoft.Testing.Platform (as in Sundew.Base).
+      working-directory: ./Source
+      run: dotnet test --solution Versioneer.slnx --verbosity normal --configuration Release --no-build
+    - name: Publish with Native AOT
+      run: |
+        dotnet publish ./Source/Versioneer.Server -r win-x64 -c Release -o artifacts/publish/server -p:"ContinuousIntegrationBuild=true"
+        dotnet publish ./Source/Versioneer.Cli -r win-x64 -c Release -o artifacts/publish/vnr -p:"ContinuousIntegrationBuild=true"
+    - name: AOT smoke test
+      # The published server and vnr end to end, on a scratch database (unit tests run on the JIT, plan §12).
+      run: ./Source/Build/Test-AotSmoke.ps1
+    - name: Pack the vnr tool (any, pointer)
+      # The framework-dependent fallback and the package users install; the native packages come from the vnr job.
+      run: |
+        dotnet pack ./Source/Versioneer.Cli -r any -p:PublishAot=false -c Release -o artifacts/packages -p:"ContinuousIntegrationBuild=true"
+        dotnet pack ./Source/Versioneer.Cli -p:CreateRidSpecificToolPackages=false -c Release -o artifacts/packages -p:"ContinuousIntegrationBuild=true"
+    - name: Upload the vnr tool packages
+      uses: actions/upload-artifact@v4
+      with:
+        name: vnr-packages-any
+        path: artifacts/packages/*.nupkg
+
+  vnr:
+    # Native AOT can't cross-compile between operating systems, so each RID package is built on its own OS (plan §12).
+    name: vnr ${{ matrix.rid }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, rid: win-x64 }
+          - { os: ubuntu-latest, rid: linux-x64 }
+          - { os: ubuntu-24.04-arm, rid: linux-arm64 }
+          - { os: macos-latest, rid: osx-arm64 }
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v7
+    - name: Setup .NET
+      uses: actions/setup-dotnet@v6
+      with:
+        dotnet-version: |
+            11.x.x
+    - name: Pack the vnr tool for ${{ matrix.rid }}
+      run: dotnet pack ./Source/Versioneer.Cli -r ${{ matrix.rid }} -c Release -o artifacts/packages -p:"ContinuousIntegrationBuild=true"
+    - name: Check that the binary runs
+      shell: pwsh
+      run: |
+        dotnet publish ./Source/Versioneer.Cli -r ${{ matrix.rid }} -c Release -o artifacts/publish/vnr -p:"ContinuousIntegrationBuild=true"
+        $vnr = Join-Path artifacts/publish/vnr ($IsWindows ? 'vnr.exe' : 'vnr')
+        & $vnr --version
+        if ($LASTEXITCODE -ne 0) { throw "vnr --version failed: $LASTEXITCODE" }
+        & $vnr deploy-key generate --out smoke
+        if ($LASTEXITCODE -ne 0 -or -not (Test-Path smoke.pem)) { throw 'vnr deploy-key generate failed.' }
+    - name: Upload the vnr tool package
+      uses: actions/upload-artifact@v4
+      with:
+        name: vnr-packages-${{ matrix.rid }}
+        path: artifacts/packages/*.nupkg
+
+  image:
+    # Built on each architecture's own runner: Native AOT doesn't cross-compile (plan §12).
+    name: image ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, arch: amd64, rid: linux-x64 }
+          - { os: ubuntu-24.04-arm, arch: arm64, rid: linux-arm64 }
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+      packages: write
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: root
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v7
+    - name: Setup .NET
+      uses: actions/setup-dotnet@v6
+      with:
+        dotnet-version: |
+            11.x.x
+    - name: Set up Docker Buildx
+      uses: docker/setup-buildx-action@v3
+    - name: Build the image
+      uses: docker/build-push-action@v6
+      with:
+        context: .
+        load: true
+        tags: versioneer:ci
+        build-args: COMMIT_ID=${{ github.sha }}
+        provenance: false
+        cache-from: type=gha,scope=image-${{ matrix.arch }}
+        cache-to: type=gha,mode=max,scope=image-${{ matrix.arch }}
+    - name: Install psql
+      run: sudo apt-get update && sudo apt-get install -y --no-install-recommends postgresql-client
+    - name: Publish vnr
+      run: dotnet publish ./Source/Versioneer.Cli -r ${{ matrix.rid }} -c Release -o artifacts/publish/vnr
+    - name: Smoke-test the image
+      # The AOT smoke test with the server in the container, and the image's health check.
+      shell: pwsh
+      run: ./Source/Build/Test-AotSmoke.ps1 -Image versioneer:ci -ConnectionString 'Host=127.0.0.1;Port=5432;Username=postgres;Password=root;Database=postgres'
+    - name: Start the compose stack
+      # The self-hosting setup from Documentation/self-hosting.md, waiting for both health checks.
+      if: matrix.arch == 'amd64'
+      shell: pwsh
+      working-directory: Deployment/compose
+      run: |
+        $vnr = Resolve-Path ../../artifacts/publish/vnr/vnr
+        New-Item -ItemType Directory secrets | Out-Null
+        $password = [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(24))
+        Set-Content secrets/postgres-password $password -NoNewline
+        Set-Content secrets/connection-string "Host=postgres;Database=versioneer;Username=versioneer;Password=$password" -NoNewline
+        & $vnr deploy-key generate --out secrets/signing
+        & $vnr deploy-key generate --out secrets/admin
+        chmod 700 secrets
+        chmod 444 secrets/*
+        $env:VERSIONEER_IMAGE = 'versioneer:ci'
+        docker compose up -d --wait --wait-timeout 180
+        if ($LASTEXITCODE -ne 0) { docker compose logs; throw 'docker compose up failed.' }
+        $info = Invoke-RestMethod http://127.0.0.1:8080/v1/info
+        if ($info.name -ne 'Versioneer') { throw "Unexpected /v1/info: $info" }
+        Write-Host "ok  compose: $($info.name) $($info.version)"
+        docker compose down -v
+    - name: Log in to GHCR
+      if: env.PUBLISH_IMAGE == 'true'
+      uses: docker/login-action@v3
+      with:
+        registry: ghcr.io
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    - name: Push the image by digest
+      id: push
+      if: env.PUBLISH_IMAGE == 'true'
+      uses: docker/build-push-action@v6
+      with:
+        context: .
+        platforms: linux/${{ matrix.arch }}
+        build-args: COMMIT_ID=${{ github.sha }}
+        outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+        sbom: true
+        provenance: mode=max
+        cache-from: type=gha,scope=image-${{ matrix.arch }}
+    - name: Keep the digest
+      if: env.PUBLISH_IMAGE == 'true'
+      run: |
+        mkdir -p "${{ runner.temp }}/digests"
+        digest="${{ steps.push.outputs.digest }}"
+        touch "${{ runner.temp }}/digests/${digest#sha256:}"
+    - name: Upload the digest
+      if: env.PUBLISH_IMAGE == 'true'
+      uses: actions/upload-artifact@v4
+      with:
+        name: image-digest-${{ matrix.arch }}
+        path: ${{ runner.temp }}/digests/*
+        retention-days: 1
+
+  image-publish:
+    # Joins the two architectures into one multi-arch image and signs it (keyless, with the workflow's OIDC identity).
+    name: Publish the image
+    needs: [build, image, templates]
+    if: (github.event_name == 'workflow_dispatch' && inputs.publish-image) || startsWith(github.ref, 'refs/tags/release')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    steps:
+    - name: Download the digests
+      uses: actions/download-artifact@v4
+      with:
+        path: ${{ runner.temp }}/digests
+        pattern: image-digest-*
+        merge-multiple: true
+    - name: Set up Docker Buildx
+      uses: docker/setup-buildx-action@v3
+    - name: Log in to GHCR
+      uses: docker/login-action@v3
+      with:
+        registry: ghcr.io
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    - name: Tags
+      id: meta
+      uses: docker/metadata-action@v5
+      with:
+        images: ${{ env.IMAGE }}
+        tags: |
+          type=sha
+          type=ref,event=branch
+          type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/release') }}
+    - name: Create the multi-arch image
+      working-directory: ${{ runner.temp }}/digests
+      run: |
+        docker buildx imagetools create $(jq -cr '.tags | map("-t " + .) | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON") \
+          $(printf '${{ env.IMAGE }}@sha256:%s ' *)
+    - name: Install cosign
+      uses: sigstore/cosign-installer@v3
+    - name: Sign the image
+      run: |
+        digest=$(docker buildx imagetools inspect "${{ env.IMAGE }}:sha-${GITHUB_SHA::7}" --format '{{json .Manifest}}' | jq -r .digest)
+        cosign sign --yes "${{ env.IMAGE }}@${digest}"
+        echo "Published ${{ env.IMAGE }}@${digest}" >> "$GITHUB_STEP_SUMMARY"
+
+  templates:
+    name: Deployment templates
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v7
+    - name: Build the Bicep template
+      run: |
+        az bicep install
+        az bicep build --file Deployment/azure/main.bicep --stdout > /dev/null
+        az bicep build-params --file Deployment/azure/main.bicepparam --stdout > /dev/null
+    - name: Check the compose file and fly.toml
+      run: |
+        mkdir -p Deployment/compose/secrets
+        touch Deployment/compose/secrets/{postgres-password,connection-string,signing.pem,admin.pub}
+        docker compose -f Deployment/compose/docker-compose.yml config --quiet
+        python3 -c "import tomllib; tomllib.load(open('Deployment/fly/fly.toml', 'rb'))"

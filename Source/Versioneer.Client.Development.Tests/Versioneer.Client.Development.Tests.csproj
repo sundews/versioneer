@@ -1,0 +1,5 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="..\Versioneer.Client\Versioneer.Client.csproj" />
+  </ItemGroup>
+</Project>

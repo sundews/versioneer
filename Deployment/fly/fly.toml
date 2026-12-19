@@ -1,0 +1,40 @@
+# Versioneer on Fly.io with a Neon database (plan §12). Change the app name and region, then:
+#
+#   fly launch --no-deploy --copy-config
+#   fly secrets set ConnectionStrings__Versioneer="Host=<endpoint>-pooler.<region>.aws.neon.tech;Database=versioneer;Username=<user>;Password=<password>;SSL Mode=Require" \
+#                   Versioneer__Auth__SigningKey="$(cat signing.pem)" Versioneer__Admin__PublicKey="$(cat admin.pub)"
+#   fly deploy
+#
+# Use Neon's pooled endpoint (-pooler, PgBouncer in transaction mode, which Versioneer works with) and turn off its
+# scale to zero, or the first request after a pause waits for the database to start. See Documentation/self-hosting.md.
+app = "versioneer"
+primary_region = "ams"
+
+[build]
+  image = "ghcr.io/sundews/versioneer:latest"
+
+[env]
+  ASPNETCORE_HTTP_PORTS = "8080"
+  Versioneer__PublicUrl = "https://versioneer.fly.dev"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  # Stable builds fail while Versioneer can't be reached (plan §11): keep two machines running.
+  auto_stop_machines = "off"
+  auto_start_machines = true
+  min_machines_running = 2
+
+  [[http_service.checks]]
+    grace_period = "15s"
+    interval = "15s"
+    timeout = "5s"
+    method = "GET"
+    path = "/health/ready"
+
+[deploy]
+  strategy = "rolling"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "512mb"

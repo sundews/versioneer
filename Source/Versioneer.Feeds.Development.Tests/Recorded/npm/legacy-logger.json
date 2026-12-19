@@ -1,0 +1,298 @@
+{
+  "_id": "legacy-logger",
+  "_rev": "17-eeb366314ad185435fd366c89931f56e",
+  "name": "legacy-logger",
+  "description": "A small logger for old Node versions.",
+  "dist-tags": {
+    "latest": "2.0.1"
+  },
+  "versions": {
+    "1.0.0": {
+      "name": "legacy-logger",
+      "version": "1.0.0",
+      "description": "A small logger for old Node versions.",
+      "main": "index.js",
+      "types": "index.d.ts",
+      "scripts": {
+        "test": "node --test",
+        "lint": "eslint ."
+      },
+      "repository": {
+        "type": "git",
+        "url": "git+https://github.com/example/legacy-logger.git"
+      },
+      "keywords": [
+        "legacy-logger"
+      ],
+      "author": {
+        "name": "K. Padder",
+        "email": "k.padder@example.com"
+      },
+      "license": "MIT",
+      "bugs": {
+        "url": "https://github.com/example/legacy-logger/issues"
+      },
+      "homepage": "https://github.com/example/legacy-logger#readme",
+      "devDependencies": {
+        "eslint": "^8.57.0"
+      },
+      "deprecated": "1.x is no longer maintained; use 2.x.",
+      "gitHead": "5ef9dfe7401598ef3bb3affdd9d1ef091e0a94ab",
+      "_id": "legacy-logger@1.0.0",
+      "_nodeVersion": "20.11.1",
+      "_npmVersion": "10.2.4",
+      "dist": {
+        "integrity": "sha512-syCog7PQMAuoVpzUOskxrv3OXJC5OMbXMQx7hvRkh+8I4NaxGL8n0jPIQkIDzHnVyfbz8eLLZ3BjoZ0t61XjJg==",
+        "shasum": "cbaf0ee78954fdd081267c17c2b175f1c9ff55d5",
+        "tarball": "https://registry.npmjs.org/legacy-logger/-/legacy-logger-1.0.0.tgz",
+        "fileCount": 6,
+        "unpackedSize": 8421,
+        "signatures": [
+          {
+            "keyid": "SHA256:jl3bwswu80PjjokCgh0o2w5c2U4LhQAE57gj9cz1kzA",
+            "sig": "MEUCIQCxaPvQPGZWl2SlOWmR7gObLfNAfrEMsQglPgPDv2aQZIqYzhtiTiptwrull7Bq1ppWrSX7UyzkL+rn1uuSxNIQ=="
+          }
+        ]
+      },
+      "_npmUser": {
+        "name": "kpadder",
+        "email": "kpadder@example.com"
+      },
+      "directories": {},
+      "maintainers": [
+        {
+          "name": "kpadder",
+          "email": "kpadder@example.com"
+        }
+      ],
+      "_npmOperationalInternal": {
+        "host": "s3://npm-registry-packages",
+        "tmp": "tmp/legacy-logger_1.0.0_1700000000000_0.123"
+      },
+      "_hasShrinkwrap": false
+    },
+    "1.1.0": {
+      "name": "legacy-logger",
+      "version": "1.1.0",
+      "description": "A small logger for old Node versions.",
+      "main": "index.js",
+      "types": "index.d.ts",
+      "scripts": {
+        "test": "node --test",
+        "lint": "eslint ."
+      },
+      "repository": {
+        "type": "git",
+        "url": "git+https://github.com/example/legacy-logger.git"
+      },
+      "keywords": [
+        "legacy-logger"
+      ],
+      "author": {
+        "name": "K. Padder",
+        "email": "k.padder@example.com"
+      },
+      "license": "MIT",
+      "bugs": {
+        "url": "https://github.com/example/legacy-logger/issues"
+      },
+      "homepage": "https://github.com/example/legacy-logger#readme",
+      "devDependencies": {
+        "eslint": "^8.57.0"
+      },
+      "deprecated": "1.x is no longer maintained; use 2.x.",
+      "gitHead": "7afab959eec244f976ffb01903436ab1952f9285",
+      "_id": "legacy-logger@1.1.0",
+      "_nodeVersion": "20.11.1",
+      "_npmVersion": "10.2.4",
+      "dist": {
+        "integrity": "sha512-idwSRa+GqiTG3DMxDd/B799jIhGSYJnEM4zomNiCelsbmFWQUS3cT/FHttde72MFTvW2QOL9OvpRSZMkYzTlcA==",
+        "shasum": "1a99e36f41a3b995180eb9f5deb14f362b5cc48f",
+        "tarball": "https://registry.npmjs.org/legacy-logger/-/legacy-logger-1.1.0.tgz",
+        "fileCount": 6,
+        "unpackedSize": 8421,
+        "signatures": [
+          {
+            "keyid": "SHA256:jl3bwswu80PjjokCgh0o2w5c2U4LhQAE57gj9cz1kzA",
+            "sig": "MEUCIQldydZwmcowuOWlx2wS2b5xdZg5vB+G5vQzE4ubBcihfAZgRAmarwLNIlRBrTpJg38DleJTQrsV1d9q4Z36+LOA=="
+          }
+        ]
+      },
+      "_npmUser": {
+        "name": "kpadder",
+        "email": "kpadder@example.com"
+      },
+      "directories": {},
+      "maintainers": [
+        {
+          "name": "kpadder",
+          "email": "kpadder@example.com"
+        }
+      ],
+      "_npmOperationalInternal": {
+        "host": "s3://npm-registry-packages",
+        "tmp": "tmp/legacy-logger_1.1.0_1700000000000_0.123"
+      },
+      "_hasShrinkwrap": false
+    },
+    "2.0.0": {
+      "name": "legacy-logger",
+      "version": "2.0.0",
+      "description": "A small logger for old Node versions.",
+      "main": "index.js",
+      "types": "index.d.ts",
+      "scripts": {
+        "test": "node --test",
+        "lint": "eslint ."
+      },
+      "repository": {
+        "type": "git",
+        "url": "git+https://github.com/example/legacy-logger.git"
+      },
+      "keywords": [
+        "legacy-logger"
+      ],
+      "author": {
+        "name": "K. Padder",
+        "email": "k.padder@example.com"
+      },
+      "license": "MIT",
+      "bugs": {
+        "url": "https://github.com/example/legacy-logger/issues"
+      },
+      "homepage": "https://github.com/example/legacy-logger#readme",
+      "devDependencies": {
+        "eslint": "^8.57.0"
+      },
+      "gitHead": "93eac2a8e677fa14154e88cfe9b02e5a590381f2",
+      "_id": "legacy-logger@2.0.0",
+      "_nodeVersion": "20.11.1",
+      "_npmVersion": "10.2.4",
+      "dist": {
+        "integrity": "sha512-yts2tLCDLrwJTlTSVXGElorm08yys7PWGKNMALvbjHXKaSQatSq5phsyQ0jkX/pRSblAj9sR5G2RWuX5zH5rNw==",
+        "shasum": "49d03c0d1901c3dbcd38777ef2edb521f828584b",
+        "tarball": "https://registry.npmjs.org/legacy-logger/-/legacy-logger-2.0.0.tgz",
+        "fileCount": 6,
+        "unpackedSize": 8421,
+        "signatures": [
+          {
+            "keyid": "SHA256:jl3bwswu80PjjokCgh0o2w5c2U4LhQAE57gj9cz1kzA",
+            "sig": "MEUCIQ3rES6APQkWgrNdl9PeAPY23Hk7l8iij3tLeHZxSCgkonsAWhsej2Q/sA6UfVYuu9m4Vu9Lf27huoXqyhb88bXA=="
+          }
+        ]
+      },
+      "_npmUser": {
+        "name": "kpadder",
+        "email": "kpadder@example.com"
+      },
+      "directories": {},
+      "maintainers": [
+        {
+          "name": "kpadder",
+          "email": "kpadder@example.com"
+        }
+      ],
+      "_npmOperationalInternal": {
+        "host": "s3://npm-registry-packages",
+        "tmp": "tmp/legacy-logger_2.0.0_1700000000000_0.123"
+      },
+      "_hasShrinkwrap": false
+    },
+    "2.0.1": {
+      "name": "legacy-logger",
+      "version": "2.0.1",
+      "description": "A small logger for old Node versions.",
+      "main": "index.js",
+      "types": "index.d.ts",
+      "scripts": {
+        "test": "node --test",
+        "lint": "eslint ."
+      },
+      "repository": {
+        "type": "git",
+        "url": "git+https://github.com/example/legacy-logger.git"
+      },
+      "keywords": [
+        "legacy-logger"
+      ],
+      "author": {
+        "name": "K. Padder",
+        "email": "k.padder@example.com"
+      },
+      "license": "MIT",
+      "bugs": {
+        "url": "https://github.com/example/legacy-logger/issues"
+      },
+      "homepage": "https://github.com/example/legacy-logger#readme",
+      "devDependencies": {
+        "eslint": "^8.57.0"
+      },
+      "gitHead": "cae7f2040a4d5656d1e64ccb75f20e2165a17d59",
+      "_id": "legacy-logger@2.0.1",
+      "_nodeVersion": "20.11.1",
+      "_npmVersion": "10.2.4",
+      "dist": {
+        "integrity": "sha512-zj3KvqQdDjJ9r8yl2W9zr2eBZ30AZYUUBlwH/5YQ0O/2ouYI9+cF41vYiyFy6OyL948ElYT3lV8R02d0gokzgg==",
+        "shasum": "7205b39fdc52ecb0e044d98c35f14fcc0bf3a705",
+        "tarball": "https://registry.npmjs.org/legacy-logger/-/legacy-logger-2.0.1.tgz",
+        "fileCount": 6,
+        "unpackedSize": 8421,
+        "signatures": [
+          {
+            "keyid": "SHA256:jl3bwswu80PjjokCgh0o2w5c2U4LhQAE57gj9cz1kzA",
+            "sig": "MEUCIQtiBiXypv8ggfNsduTJpiweCU2AggFwyMhMNg2VyeIoKCtz3Kw64jGUO3JlBXz13Q8IPsGeUxQHlP5+kl3USSaQ=="
+          }
+        ]
+      },
+      "_npmUser": {
+        "name": "kpadder",
+        "email": "kpadder@example.com"
+      },
+      "directories": {},
+      "maintainers": [
+        {
+          "name": "kpadder",
+          "email": "kpadder@example.com"
+        }
+      ],
+      "_npmOperationalInternal": {
+        "host": "s3://npm-registry-packages",
+        "tmp": "tmp/legacy-logger_2.0.1_1700000000000_0.123"
+      },
+      "_hasShrinkwrap": false
+    }
+  },
+  "time": {
+    "created": "2019-01-10T11:11:11.111Z",
+    "modified": "2021-08-05T09:00:00.000Z",
+    "1.0.0": "2019-01-10T11:11:11.111Z",
+    "1.1.0": "2019-06-30T22:01:45.500Z",
+    "1.2.0": "2020-02-14T13:37:00.000Z",
+    "2.0.0": "2021-08-03T05:59:59.059Z",
+    "2.0.1": "2021-08-04T06:12:30.250Z"
+  },
+  "maintainers": [
+    {
+      "name": "kpadder",
+      "email": "kpadder@example.com"
+    }
+  ],
+  "author": {
+    "name": "K. Padder",
+    "email": "k.padder@example.com"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/example/legacy-logger.git"
+  },
+  "homepage": "https://github.com/example/legacy-logger#readme",
+  "bugs": {
+    "url": "https://github.com/example/legacy-logger/issues"
+  },
+  "license": "MIT",
+  "readme": "# legacy-logger\n\nA small logger for old Node versions.\n",
+  "readmeFilename": "README.md",
+  "users": {
+    "someone": true
+  }
+}

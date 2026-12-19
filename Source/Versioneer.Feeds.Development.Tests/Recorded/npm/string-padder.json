@@ -1,0 +1,303 @@
+{
+  "_id": "string-padder",
+  "_rev": "17-645e898c0a438acd6f86ffcba8de91c9",
+  "name": "string-padder",
+  "description": "Pads strings on the left or the right.",
+  "dist-tags": {
+    "latest": "2.0.0"
+  },
+  "versions": {
+    "1.0.0": {
+      "name": "string-padder",
+      "version": "1.0.0",
+      "description": "Pads strings on the left or the right.",
+      "main": "index.js",
+      "types": "index.d.ts",
+      "scripts": {
+        "test": "node --test",
+        "lint": "eslint ."
+      },
+      "repository": {
+        "type": "git",
+        "url": "git+https://github.com/example/string-padder.git"
+      },
+      "keywords": [
+        "string",
+        "pad",
+        "util"
+      ],
+      "author": {
+        "name": "K. Padder",
+        "email": "k.padder@example.com"
+      },
+      "license": "MIT",
+      "bugs": {
+        "url": "https://github.com/example/string-padder/issues"
+      },
+      "homepage": "https://github.com/example/string-padder#readme",
+      "devDependencies": {
+        "eslint": "^8.57.0"
+      },
+      "gitHead": "53f2c590ba488d63254781a923850bdd71c895a9",
+      "_id": "string-padder@1.0.0",
+      "_nodeVersion": "20.11.1",
+      "_npmVersion": "10.2.4",
+      "dist": {
+        "integrity": "sha512-4vqljCSbPpiNqZGOGWXfYGntq0Gw6GPcBTrEuoH0SO7UODZ53BIqSNnqZMfd8puqNbbg6/6wRmQA3ljo18aVCQ==",
+        "shasum": "11f4c0d35839cff24bf7aa98a2633bfeb93278a2",
+        "tarball": "https://registry.npmjs.org/string-padder/-/string-padder-1.0.0.tgz",
+        "fileCount": 6,
+        "unpackedSize": 8421,
+        "signatures": [
+          {
+            "keyid": "SHA256:jl3bwswu80PjjokCgh0o2w5c2U4LhQAE57gj9cz1kzA",
+            "sig": "MEUCIQ1I/uyQZXhlYJECWkchdbd5A7ijUlE2XbOdfoxp5AMlLhr69H6RtJaikrIQ/1Bukkn4v5N0Pl0Aw2NHLjNwJpOQ=="
+          }
+        ]
+      },
+      "_npmUser": {
+        "name": "kpadder",
+        "email": "kpadder@example.com"
+      },
+      "directories": {},
+      "maintainers": [
+        {
+          "name": "kpadder",
+          "email": "kpadder@example.com"
+        }
+      ],
+      "_npmOperationalInternal": {
+        "host": "s3://npm-registry-packages",
+        "tmp": "tmp/string-padder_1.0.0_1700000000000_0.123"
+      },
+      "_hasShrinkwrap": false
+    },
+    "1.0.1": {
+      "name": "string-padder",
+      "version": "1.0.1",
+      "description": "Pads strings on the left or the right.",
+      "main": "index.js",
+      "types": "index.d.ts",
+      "scripts": {
+        "test": "node --test",
+        "lint": "eslint ."
+      },
+      "repository": {
+        "type": "git",
+        "url": "git+https://github.com/example/string-padder.git"
+      },
+      "keywords": [
+        "string",
+        "pad",
+        "util"
+      ],
+      "author": {
+        "name": "K. Padder",
+        "email": "k.padder@example.com"
+      },
+      "license": "MIT",
+      "bugs": {
+        "url": "https://github.com/example/string-padder/issues"
+      },
+      "homepage": "https://github.com/example/string-padder#readme",
+      "devDependencies": {
+        "eslint": "^8.57.0"
+      },
+      "gitHead": "6d8a8a19fe2bf4b0756412d90c1c8d2d7f863241",
+      "_id": "string-padder@1.0.1",
+      "_nodeVersion": "20.11.1",
+      "_npmVersion": "10.2.4",
+      "dist": {
+        "integrity": "sha512-cyUTh8R2PxMPxedAmCJYPQLSpGHQ6CUq3ih+SCL3UvgZJ//kdCT0vrB5kmWsraeXefmSfN/PnyuPSM7/Wld/fw==",
+        "shasum": "70bf89585b38c550ea478f429b998921de640db4",
+        "tarball": "https://registry.npmjs.org/string-padder/-/string-padder-1.0.1.tgz",
+        "fileCount": 6,
+        "unpackedSize": 8421,
+        "signatures": [
+          {
+            "keyid": "SHA256:jl3bwswu80PjjokCgh0o2w5c2U4LhQAE57gj9cz1kzA",
+            "sig": "MEUCIQpZrSKf6xPUX2DlkD9TvFoS2Yy0hE3aGBfzcwxN0irmA+BNMnwh+2v13ZumvH2lkBPAwJNW14hWYlQ6GbZKbLjw=="
+          }
+        ]
+      },
+      "_npmUser": {
+        "name": "kpadder",
+        "email": "kpadder@example.com"
+      },
+      "directories": {},
+      "maintainers": [
+        {
+          "name": "kpadder",
+          "email": "kpadder@example.com"
+        }
+      ],
+      "_npmOperationalInternal": {
+        "host": "s3://npm-registry-packages",
+        "tmp": "tmp/string-padder_1.0.1_1700000000000_0.123"
+      },
+      "_hasShrinkwrap": false
+    },
+    "1.1.0": {
+      "name": "string-padder",
+      "version": "1.1.0",
+      "description": "Pads strings on the left or the right.",
+      "main": "index.js",
+      "types": "index.d.ts",
+      "scripts": {
+        "test": "node --test",
+        "lint": "eslint ."
+      },
+      "repository": {
+        "type": "git",
+        "url": "git+https://github.com/example/string-padder.git"
+      },
+      "keywords": [
+        "string",
+        "pad",
+        "util"
+      ],
+      "author": {
+        "name": "K. Padder",
+        "email": "k.padder@example.com"
+      },
+      "license": "MIT",
+      "bugs": {
+        "url": "https://github.com/example/string-padder/issues"
+      },
+      "homepage": "https://github.com/example/string-padder#readme",
+      "devDependencies": {
+        "eslint": "^8.57.0"
+      },
+      "gitHead": "a4c35ba5c135477cae7c29dde9fcb1805369f5fe",
+      "_id": "string-padder@1.1.0",
+      "_nodeVersion": "20.11.1",
+      "_npmVersion": "10.2.4",
+      "dist": {
+        "integrity": "sha512-5H5hfQPTdyi7cieuXzUnnPpT38OAQhIrSJmZiDPSEwRf3RT65EnUoWzUekCIr5JEzlzchbBh8DKJDxyNKoGRBA==",
+        "shasum": "29859d92343925d5d2693002855e848f22a76f0e",
+        "tarball": "https://registry.npmjs.org/string-padder/-/string-padder-1.1.0.tgz",
+        "fileCount": 6,
+        "unpackedSize": 8421,
+        "signatures": [
+          {
+            "keyid": "SHA256:jl3bwswu80PjjokCgh0o2w5c2U4LhQAE57gj9cz1kzA",
+            "sig": "MEUCIQbK7cHzCL5NsayPztPgZE8UJQZjdrKc6jgBoDAVS+Pgfr/dF+l0YvDT3iUx4C3gHiOV5XxHdyEHwseIt7KmOHaw=="
+          }
+        ]
+      },
+      "_npmUser": {
+        "name": "kpadder",
+        "email": "kpadder@example.com"
+      },
+      "directories": {},
+      "maintainers": [
+        {
+          "name": "kpadder",
+          "email": "kpadder@example.com"
+        }
+      ],
+      "_npmOperationalInternal": {
+        "host": "s3://npm-registry-packages",
+        "tmp": "tmp/string-padder_1.1.0_1700000000000_0.123"
+      },
+      "_hasShrinkwrap": false
+    },
+    "2.0.0": {
+      "name": "string-padder",
+      "version": "2.0.0",
+      "description": "Pads strings on the left or the right.",
+      "main": "index.js",
+      "types": "index.d.ts",
+      "scripts": {
+        "test": "node --test",
+        "lint": "eslint ."
+      },
+      "repository": {
+        "type": "git",
+        "url": "git+https://github.com/example/string-padder.git"
+      },
+      "keywords": [
+        "string",
+        "pad",
+        "util"
+      ],
+      "author": {
+        "name": "K. Padder",
+        "email": "k.padder@example.com"
+      },
+      "license": "MIT",
+      "bugs": {
+        "url": "https://github.com/example/string-padder/issues"
+      },
+      "homepage": "https://github.com/example/string-padder#readme",
+      "devDependencies": {
+        "eslint": "^8.57.0"
+      },
+      "gitHead": "e698aa18a32be7be9e0f1e7413784e19ae5ff826",
+      "_id": "string-padder@2.0.0",
+      "_nodeVersion": "20.11.1",
+      "_npmVersion": "10.2.4",
+      "dist": {
+        "integrity": "sha512-H9t3b6W1EeEnajDsuoguUvUgS8XCPGYZyWVcTpHG3eRCJvBqZmAFs7Y28g1Nehg2m/EmWcdJ0E9MzcRTu3owBQ==",
+        "shasum": "cb97dd187d49212119e928155dad8fd0f57d5d3c",
+        "tarball": "https://registry.npmjs.org/string-padder/-/string-padder-2.0.0.tgz",
+        "fileCount": 6,
+        "unpackedSize": 8421,
+        "signatures": [
+          {
+            "keyid": "SHA256:jl3bwswu80PjjokCgh0o2w5c2U4LhQAE57gj9cz1kzA",
+            "sig": "MEUCIQQPFZq8JP4gi824vbLFqbBLtDUA4et/8a1KsbdvMnu1HICs0J1LSxiKPUC0pzlLWU32FKuI1MwFYPbsbPVMhLew=="
+          }
+        ]
+      },
+      "_npmUser": {
+        "name": "kpadder",
+        "email": "kpadder@example.com"
+      },
+      "directories": {},
+      "maintainers": [
+        {
+          "name": "kpadder",
+          "email": "kpadder@example.com"
+        }
+      ],
+      "_npmOperationalInternal": {
+        "host": "s3://npm-registry-packages",
+        "tmp": "tmp/string-padder_2.0.0_1700000000000_0.123"
+      },
+      "_hasShrinkwrap": false
+    }
+  },
+  "time": {
+    "created": "2023-03-14T09:26:53.589Z",
+    "modified": "2024-02-08T08:15:42.771Z",
+    "1.0.0": "2023-03-14T09:26:53.589Z",
+    "1.0.1": "2023-04-02T17:05:11.004Z",
+    "1.1.0": "2023-09-21T12:40:07.318Z",
+    "2.0.0": "2024-02-08T08:15:42.771Z"
+  },
+  "maintainers": [
+    {
+      "name": "kpadder",
+      "email": "kpadder@example.com"
+    }
+  ],
+  "author": {
+    "name": "K. Padder",
+    "email": "k.padder@example.com"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/example/string-padder.git"
+  },
+  "homepage": "https://github.com/example/string-padder#readme",
+  "bugs": {
+    "url": "https://github.com/example/string-padder/issues"
+  },
+  "license": "MIT",
+  "readme": "# string-padder\n\nPads strings on the left or the right.\n\n```js\nconst { padStart } = require('string-padder');\npadStart('5', 3, '0'); // '005'\n```\n",
+  "readmeFilename": "README.md",
+  "users": {
+    "someone": true
+  }
+}

@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="..\Versioneer.Domain\Versioneer.Domain.csproj" />
+    <ProjectReference Include="..\Versioneer.Development.Testing\Versioneer.Development.Testing.csproj" />
+  </ItemGroup>
+</Project>

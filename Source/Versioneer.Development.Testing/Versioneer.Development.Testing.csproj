@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Shared test support: the spec-file readers, the bump-vector runner and an in-memory version store. -->
+  <PropertyGroup>
+    <IsTestProject>false</IsTestProject>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="AwesomeAssertions" />
+    <PackageReference Include="TUnit.Core" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Versioneer.Domain\Versioneer.Domain.csproj" />
+    <ProjectReference Include="..\Versioneer.Infrastructure\Versioneer.Infrastructure.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Update="Spec\*.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\Versioneer.Server\protected-names.yaml" Link="Config\protected-names.yaml" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    Generates Versioneer.Development.Testing/Spec/test-vectors.json by running SPP's actual PackageVersioner.
+    Needs a checkout of Sundew.Packaging next to this repository; override its location with the
+    SundewPackagingRoot property. See Versioneer.Development.Testing/Spec/README.md for the command.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <SundewPackagingRoot Condition="'$(SundewPackagingRoot)' == ''">$(MSBuildThisFileDirectory)..\..\..\..\dev\Sundew.Packaging</SundewPackagingRoot>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="$(SundewPackagingRoot)\Source\Sundew.Packaging\Sundew.Packaging.csproj" />
+  </ItemGroup>
+</Project>

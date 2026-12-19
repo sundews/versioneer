@@ -1,0 +1,29 @@
+<?xml version="1.0"?>
+<!-- PostgreSQL 17 for Versioneer on Unraid. See Documentation/unraid.md. -->
+<Container version="2">
+  <Name>versioneer-postgres</Name>
+  <Repository>postgres:17</Repository>
+  <Registry>https://hub.docker.com/_/postgres</Registry>
+  <Network>versioneer</Network>
+  <MyIP/>
+  <Shell>bash</Shell>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/sundews/versioneer/blob/main/Documentation/unraid.md</Support>
+  <Project>https://www.postgresql.org</Project>
+  <Overview>The PostgreSQL database for Versioneer. It is only reachable from the versioneer Docker network; no port is published.</Overview>
+  <Category>Tools:</Category>
+  <WebUI/>
+  <TemplateURL/>
+  <Icon/>
+  <ExtraParams>--shm-size=256m</ExtraParams>
+  <PostArgs/>
+  <CPUset/>
+  <DateInstalled/>
+  <DonateText/>
+  <DonateLink/>
+  <Requires>Create the Docker network first: docker network create versioneer</Requires>
+  <Config Name="Data" Target="/var/lib/postgresql/data" Default="/mnt/user/appdata/versioneer/postgres" Mode="rw" Description="The database files. Back them up (or use pg_dump, see the guide)." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/versioneer/postgres</Config>
+  <Config Name="Database" Target="POSTGRES_DB" Default="versioneer" Mode="" Description="The database Versioneer uses." Type="Variable" Display="always" Required="true" Mask="false">versioneer</Config>
+  <Config Name="User" Target="POSTGRES_USER" Default="versioneer" Mode="" Description="The database user." Type="Variable" Display="always" Required="true" Mask="false">versioneer</Config>
+  <Config Name="Password" Target="POSTGRES_PASSWORD" Default="" Mode="" Description="The database user's password; the same one goes into Versioneer's connection string. Only read when the database is first created." Type="Variable" Display="always" Required="true" Mask="true"></Config>
+</Container>
