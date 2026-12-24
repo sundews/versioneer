@@ -128,6 +128,31 @@ function Remove-RemoteFiles([string[]] $Paths) {
     if ($result.ExitCode -ne 0) { throw "Files can't be deleted on ${Server}: $($result.Errors -join ' ')" }
 }
 
+# Whether the server has this file already, with the same contents.
+function Test-RemoteFile($File) {
+    $copy = New-TemporaryFile
+    try {
+        $result = Invoke-Curl "url = $(ConvertTo-CurlValue (Get-RemoteUrl (Join-RemotePath $script:site $File.Remote)))", "output = $(ConvertTo-CurlValue $copy.FullName)"
+        return $result.ExitCode -eq 0 -and (Get-FileHash -LiteralPath $copy).Hash -eq (Get-FileHash -LiteralPath $File.Local).Hash
+    }
+    finally { Remove-Item -LiteralPath $copy }
+}
+
+# Renames a file to *.old, which Windows allows while a program runs it, and returns whether that worked.
+function Move-RemoteFileAside([string] $Path) {
+    $remote = Join-RemotePath $script:site $Path
+    $commands = "*DELE $remote.old", "RNFR $remote", "RNTO $remote.old" | ForEach-Object { "quote = $(ConvertTo-CurlValue $_)" }
+    $result = Invoke-Curl (@('head', "output = $($IsWindows ? 'NUL' : '/dev/null')") + $commands + "url = $(ConvertTo-CurlValue "ftp://$Server/")")
+    return $result.ExitCode -eq 0
+}
+
+# The server's own words for refusing a file. Of curl's whole conversation, which has the password, only its errors are kept.
+function Get-Refusal($File) {
+    $result = Invoke-Curl 'verbose', "upload-file = $(ConvertTo-CurlValue $File.Local)", "url = $(ConvertTo-CurlValue (Get-RemoteUrl (Join-RemotePath $script:site $File.Remote)))"
+    $reply = @($result.Errors | ForEach-Object { $_ -split '\r?\n' } | Where-Object { $_ -match '^< [45]\d\d' } | ForEach-Object { $_.Substring(2).Trim() }) -join ' '
+    return "$($File.Remote): $($result.ExitCode -eq 0 ? 'accepted now' : $reply ? $reply : "curl error $($result.ExitCode)")"
+}
+
 function Start-Site {
     foreach ($attempt in 1..10) {
         try {
@@ -182,10 +207,15 @@ Write-Host "$($changed.Count) of $($local.Count) files changed, $($removed.Count
 
 if ($changed.Count -or $removed.Count) {
     $watch = [Diagnostics.Stopwatch]::StartNew()
-    # Until this deployment is complete, nobody knows what the site has: the next one then uploads everything.
-    Send-Text $manifestPath '{}'
+    # Until this deployment is complete, nobody knows what the site has: the next one then uploads everything. The list
+    # only keeps the files to remove, without a hash.
+    $stale = @{}
+    foreach ($path in $removed) { $stale[$path] = '' }
+    Send-Text $manifestPath ($stale | ConvertTo-Json -Compress)
     Send-Text 'app_offline.htm' '<!DOCTYPE html><title>Versioneer</title><p>Versioneer is being updated. Try again in a minute.'
     $script:touched = $false
+    $aside = @{}
+    $looked = [Collections.Generic.HashSet[string]]::new()
     $progress = [Diagnostics.Stopwatch]::StartNew()
     $pending = @($changed | ForEach-Object { @{ Local = Join-Path $root $_; Remote = $_ } })
     while ($pending) {
@@ -197,14 +227,33 @@ if ($changed.Count -or $removed.Count) {
                 Start-Site
                 throw "No file could be uploaded, the site is as before: $($script:lastErrors -join ' ')"
             }
-            throw "$($failed.Count) files couldn't be uploaded; the site stays stopped until a deployment succeeds, so re-run it: $($script:lastErrors -join ' ')"
+            $reasons = $failed | Select-Object -First 5 | ForEach-Object { Get-Refusal $_ }
+            throw "$($failed.Count) files couldn't be uploaded; the site stays stopped until a deployment succeeds, so re-run it. $($reasons -join '; ')"
+        }
+        elseif ($progress.Elapsed.TotalSeconds -gt $TimeoutSeconds / 8 -and $failed.Count -le 20) {
+            # A few files are stuck. More than that means that the server didn't stop: wait for it.
+            $failed = @(foreach ($file in $failed) {
+                if (-not $looked.Add($file.Remote)) { $file; continue }
+                if (Test-RemoteFile $file) { Write-Host "$($file.Remote) is refused, but the server has the same file."; continue }
+                # Without web.config, IIS wouldn't know that the site is stopped.
+                if ($file.Remote -ne 'web.config' -and (Move-RemoteFileAside $file.Remote)) {
+                    $script:touched = $true
+                    $aside["$($file.Remote).old"] = $stale["$($file.Remote).old"] = ''
+                    Send-Text $manifestPath ($stale | ConvertTo-Json -Compress)
+                    Write-Host "$($file.Remote) is refused: the old file is renamed, the next deployment deletes it."
+                }
+                else { Write-Host "$($file.Remote) is refused and can't be renamed." }
+                $file
+            })
         }
         $pending = $failed
         if ($pending) { Start-Sleep -Seconds 3 }
     }
+    $removed = @($removed | Where-Object { -not $aside.ContainsKey($_) })
     if ($removed) { Remove-RemoteFiles $removed }
     Start-Site
-    Send-Text $manifestPath ($local | ConvertTo-Json -Compress)
+    # The next deployment removes what is on the list but not in its folder.
+    Send-Text $manifestPath ($local + $aside | ConvertTo-Json -Compress)
     Write-Host "Uploaded in $([int] $watch.Elapsed.TotalSeconds) s."
 }
 

@@ -121,6 +121,10 @@ It finds the site in `httpdocs` or the login's own folder (or `-SiteFolder`), up
 time, and leaves `App_Data` alone, except for its own list of files, `App_Data/deployed.json`. Add `-Full` after you
 changed files by hand, and `-Version` to check that the site runs it. It replaces `web.config` too: make changes for the host in `Deployment/iis/web.config`.
 
+When the host refuses a few files, because something still uses them, the script skips those that are the same there
+already, and renames the others to `*.old` to make room; the next deployment deletes these. If a file is refused after
+that too, the error names it with the server's reason, and the site stays stopped until a deployment succeeds.
+
 This repository's workflow deploys https://versioneer.net that way ([ADR 0028](adr/0028-releasing-and-deploying.md)). It
 needs the Actions secrets `DEPLOY_FTP_USERNAME` and `DEPLOY_FTP_PASSWORD`, and, only if the site is in another folder,
 the variable `DEPLOY_FTP_FOLDER`.
