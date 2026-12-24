@@ -12,7 +12,6 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
-using Versioneer.Domain.Allocation;
 
 /// <summary>
 /// A package's live leases, read under the package lock (ADR 0022). Loading applies expiry and promotion lazily: a held
@@ -47,7 +46,7 @@ public sealed class LeaseLine
     /// <param name="settings">The lease times.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
     /// <returns>The queue.</returns>
-    public static async Task<LeaseLine> LoadAsync(IVersionStoreSession session, long packageId, DateTime now, LeaseSettings settings, CancellationToken cancellationToken)
+    public static async Task<LeaseLine> LoadAsync(ILeaseStoreSession session, long packageId, DateTime now, LeaseSettings settings, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(session);
         ArgumentNullException.ThrowIfNull(settings);
@@ -92,35 +91,14 @@ public sealed class LeaseLine
         return this.Replace(lease with { RenewedAt = this.now, ExpiresAt = this.now + this.settings.Expiry });
     }
 
-    /// <summary>Stores the release base on a held lease, and renews it.</summary>
-    /// <param name="lease">The lease.</param>
-    /// <param name="baseVersion">The normalized base version, or <c>null</c> before the first release.</param>
-    /// <param name="baseCommit">The base's commit, or <c>null</c>.</param>
-    /// <param name="hotfix">Whether the holder builds a hotfix of the base (ADR 0023).</param>
-    /// <returns>The lease as it is now.</returns>
-    public LeaseRecord SetBase(LeaseRecord lease, string? baseVersion, string? baseCommit, bool hotfix = false)
-    {
-        ArgumentNullException.ThrowIfNull(lease);
-        return this.Replace(lease with
-        {
-            BaseSet = true,
-            BaseVersion = baseVersion,
-            BaseCommit = baseCommit,
-            Hotfix = hotfix,
-            RenewedAt = this.now,
-            ExpiresAt = this.now + this.settings.Expiry,
-        });
-    }
-
     /// <summary>Ends a live lease, and promotes the next waiting entry when it was held.</summary>
     /// <param name="lease">The lease.</param>
     /// <param name="reason">Why.</param>
-    /// <param name="allocationId">The allocation made with it, if any.</param>
     /// <returns>The lease as it is now.</returns>
-    public LeaseRecord End(LeaseRecord lease, LeaseEndReason reason, long? allocationId = null)
+    public LeaseRecord End(LeaseRecord lease, LeaseEndReason reason)
     {
         ArgumentNullException.ThrowIfNull(lease);
-        var ended = this.Replace(lease with { State = LeaseState.Ended, EndReason = reason, EndedAt = this.now, AllocationId = allocationId ?? lease.AllocationId });
+        var ended = this.Replace(lease with { State = LeaseState.Ended, EndReason = reason, EndedAt = this.now });
         this.Promote();
         return ended;
     }
@@ -132,7 +110,7 @@ public sealed class LeaseLine
     /// <param name="session">The session.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
     /// <returns>A task.</returns>
-    public async Task SaveAsync(IVersionStoreSession session, CancellationToken cancellationToken)
+    public async Task SaveAsync(ILeaseStoreSession session, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(session);
         var updates = this.leases.Where(x => this.changed.Contains(x.Id) && !this.added.Contains(x.Id)).OrderBy(x => x.State == LeaseState.Ended ? 0 : 1).ThenBy(x => x.Fence);

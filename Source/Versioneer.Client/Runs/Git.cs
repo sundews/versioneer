@@ -11,14 +11,12 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
-using Versioneer.Domain.Allocation;
+using Versioneer.Client.ReleaseStore;
+using Versioneer.Domain.Versioning;
 
 /// <summary>Runs <c>git</c>.</summary>
 internal static class Git
 {
-    /// <summary>The format of a listed tag: its name, its object and, for an annotated tag, the object it points to.</summary>
-    private const string TagFormat = "--format=%(refname:strip=2)%09%(objectname)%09%(*objectname)";
-
     /// <summary>Runs git and returns its output.</summary>
     /// <param name="workingDirectory">The folder to run in.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
@@ -74,10 +72,21 @@ internal static class Git
     /// <param name="workingDirectory">The folder.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
     /// <returns>Whether it is shallow, or <c>null</c> outside a repository.</returns>
+    /// <exception cref="ReleaseStoreException">git can't be started or can't read the repository, e.g. one another user owns.</exception>
     public static async Task<bool?> IsShallowAsync(string workingDirectory, CancellationToken cancellationToken)
     {
-        var (exitCode, output, _) = await RunAsync(workingDirectory, cancellationToken, "rev-parse", "--is-shallow-repository").ConfigureAwait(false);
-        return exitCode == 0 ? output.Trim() == "true" : null;
+        var environment = new Dictionary<string, string> { ["GIT_TERMINAL_PROMPT"] = "0", ["LC_ALL"] = "C" }; // git's messages in English
+        var (exitCode, output, error) = await Processes.RunAsync("git", workingDirectory, environment, cancellationToken, "rev-parse", "--is-shallow-repository").ConfigureAwait(false);
+        if (exitCode == 0)
+        {
+            return output.Trim() == "true";
+        }
+
+        // Only this means there is no repository. Anything else must not pass for it: a prerelease would silently be
+        // numbered without the releases.
+        return error.Contains("not a git repository (or any", StringComparison.Ordinal)
+            ? null
+            : throw new ReleaseStoreException($"git can't read the repository of {workingDirectory}: {error.Trim()}");
     }
 
     /// <summary>Finds out whether a commit is an ancestor of another one, or the same commit.</summary>
@@ -145,49 +154,8 @@ internal static class Git
         return history;
     }
 
-    /// <summary>Lists the tags that match a pattern and are on a commit's history, with the commits they point to.</summary>
-    /// <param name="workingDirectory">The folder.</param>
-    /// <param name="pattern">The pattern, a glob as <c>git tag --list</c> takes it, e.g. <c>v.*</c>.</param>
-    /// <param name="commit">The commit whose history counts.</param>
-    /// <param name="cancellationToken">The cancellation token.</param>
-    /// <returns>
-    /// The tags with their commits (an annotated tag's target, peeled one level: resolve <c>refs/tags/&lt;tag&gt;</c> with
-    /// <see cref="ResolveCommitAsync"/> for a tag of a tag); empty outside a repository.
-    /// </returns>
-    public static Task<IReadOnlyList<(string Tag, string Commit)>> MergedTagsAsync(string workingDirectory, string pattern, string commit, CancellationToken cancellationToken) =>
-        ListTagsAsync(workingDirectory, cancellationToken, "tag", "--list", "--merged", commit, TagFormat, pattern);
-
-    /// <summary>Lists all tags that match a pattern, on any history, with the commits they point to.</summary>
-    /// <param name="workingDirectory">The folder.</param>
-    /// <param name="pattern">The pattern, a glob as <c>git tag --list</c> takes it, e.g. <c>v.*</c>.</param>
-    /// <param name="cancellationToken">The cancellation token.</param>
-    /// <returns>The tags with their commits, as <see cref="MergedTagsAsync"/> gives them; empty outside a repository.</returns>
-    public static Task<IReadOnlyList<(string Tag, string Commit)>> TagsAsync(string workingDirectory, string pattern, CancellationToken cancellationToken) =>
-        ListTagsAsync(workingDirectory, cancellationToken, "tag", "--list", TagFormat, pattern);
-
     /// <summary>Normalizes line endings so regexes see the same text on every OS.</summary>
     /// <param name="text">The text.</param>
     /// <returns>The text with <c>\n</c> line endings.</returns>
     public static string NormalizeNewLines(string text) => text.Replace("\r\n", "\n", StringComparison.Ordinal);
-
-    private static async Task<IReadOnlyList<(string Tag, string Commit)>> ListTagsAsync(string workingDirectory, CancellationToken cancellationToken, params string[] arguments)
-    {
-        var (exitCode, output, _) = await RunAsync(workingDirectory, cancellationToken, arguments).ConfigureAwait(false);
-        if (exitCode != 0)
-        {
-            return [];
-        }
-
-        var tags = new List<(string Tag, string Commit)>();
-        foreach (var line in NormalizeNewLines(output).Split('\n', StringSplitOptions.RemoveEmptyEntries))
-        {
-            var parts = line.Split('\t');
-            if (parts.Length == 3 && CommitSha.TryNormalize(parts[2].Length > 0 ? parts[2] : parts[1], out var tagged))
-            {
-                tags.Add((parts[0], tagged));
-            }
-        }
-
-        return tags;
-    }
 }

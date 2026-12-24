@@ -1,6 +1,13 @@
 # 0003. Watch expected feeds instead of a publish callback
 
-Status: Accepted, 2026-11-26. Plan §4. Extended to every package manager by ADR 0011.
+Status: Superseded by ADR 0025, 2026-12-20 (accepted 2026-11-26). Plan §4. Was extended to every package manager by ADR
+0011.
+
+Note (2026-12-20): `vnr import` is removed by ADR 0024 (decision 13): with the release tags and pending markers in git
+as the version store, nothing reads the versions it uploaded. The server's `versions:import` and the feed watcher stay
+until the server shrinks.
+Note (2026-12-20): superseded by ADR 0025, the server shrink: expected feeds, the watcher, `versions:import` and
+`vnr feeds` are removed. There is still no publish callback to the server: `vnr complete` writes the release tag.
 
 ## Context
 

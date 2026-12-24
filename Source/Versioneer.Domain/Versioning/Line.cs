@@ -8,7 +8,6 @@
 namespace Versioneer.Domain.Versioning;
 
 using System;
-using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using NuGet.Versioning;
 
@@ -60,51 +59,6 @@ public readonly record struct Line(int Major, int Minor, int? Patch) : IComparab
             : new Line(version.Major, version.Minor, null);
     }
 
-    /// <summary>Parses <c>1.2</c> or <c>1.2.3</c>.</summary>
-    /// <param name="value">The value.</param>
-    /// <param name="line">The line.</param>
-    /// <returns><c>true</c> if the value is a line.</returns>
-    public static bool TryParse([NotNullWhen(true)] string? value, out Line line)
-    {
-        line = default;
-        if (string.IsNullOrEmpty(value))
-        {
-            return false;
-        }
-
-        var parts = value.Split('.');
-        if (parts.Length is < 2 or > 3)
-        {
-            return false;
-        }
-
-        if (!TryParsePart(parts[0], out var major) || !TryParsePart(parts[1], out var minor))
-        {
-            return false;
-        }
-
-        int? patch = null;
-        if (parts.Length == 3)
-        {
-            if (!TryParsePart(parts[2], out var parsedPatch))
-            {
-                return false;
-            }
-
-            patch = parsedPatch;
-        }
-
-        line = new Line(major, minor, patch);
-        return true;
-    }
-
-    /// <summary>Converts the line to the shape the mode uses: drops the patch for patch modes, or adds patch 0.</summary>
-    /// <param name="mode">The mode.</param>
-    /// <returns>The line.</returns>
-    public Line For(VersioningMode mode) => mode == VersioningMode.AutomaticLatestRevision
-        ? this with { Patch = this.Patch ?? 0 }
-        : this with { Patch = null };
-
     /// <summary>Gets the line that a bump starts (plan §3.3).</summary>
     /// <param name="bump">The bump.</param>
     /// <returns>The new line.</returns>
@@ -147,7 +101,4 @@ public readonly record struct Line(int Major, int Minor, int? Patch) : IComparab
     public override string ToString() => this.Patch.HasValue
         ? string.Create(CultureInfo.InvariantCulture, $"{this.Major}.{this.Minor}.{this.Patch.Value}")
         : string.Create(CultureInfo.InvariantCulture, $"{this.Major}.{this.Minor}");
-
-    private static bool TryParsePart(string value, out int number) =>
-        int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out number);
 }

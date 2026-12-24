@@ -1,10 +1,20 @@
 <Project Sdk="Microsoft.NET.Sdk.Web">
   <PropertyGroup>
     <PublishAot>true</PublishAot>
-    <InvariantGlobalization>true</InvariantGlobalization>
+    <!-- Not invariant: Microsoft.Data.SqlClient refuses to run without culture data (ICU on Linux). Program makes the
+         invariant culture the default. -->
+    <InvariantGlobalization>false</InvariantGlobalization>
+    <!-- SqlClient isn't free of trim and AOT warnings; the smoke test runs the native server on SQL Server. IL2104 and
+         IL3053 only sum up a package's own warnings, so the server's code is still checked. -->
+    <NoWarn>$(NoWarn);IL2104;IL3053</NoWarn>
     <AssemblyName>versioneer</AssemblyName>
     <RootNamespace>Versioneer.Server</RootNamespace>
   </PropertyGroup>
+  <ItemGroup>
+    <!-- Reflection the server doesn't need: SqlClient's settings in app.config and its search for the Azure sign-in package. -->
+    <RuntimeHostConfigurationOption Include="Switch.Microsoft.Data.SqlClient.EnableAppConfig" Value="false" Trim="true" />
+    <RuntimeHostConfigurationOption Include="Switch.Microsoft.Data.SqlClient.EnableAzureExtensionDiscovery" Value="false" Trim="true" />
+  </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.AspNetCore.OpenApi" />
     <PackageReference Include="Microsoft.IdentityModel.JsonWebTokens" />
@@ -15,7 +25,6 @@
   <ItemGroup>
     <ProjectReference Include="..\Versioneer.Domain\Versioneer.Domain.csproj" />
     <ProjectReference Include="..\Versioneer.Infrastructure\Versioneer.Infrastructure.csproj" />
-    <ProjectReference Include="..\Versioneer.Feeds\Versioneer.Feeds.csproj" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Versioneer.Server.Development.Tests" />

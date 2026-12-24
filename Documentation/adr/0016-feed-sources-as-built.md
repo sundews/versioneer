@@ -1,6 +1,13 @@
 # 0016. Feed sources and the fetch guard, as built in Phase 5
 
-Status: Accepted, 2026-11-30. Plan §4, §4.1, §9, §11, §12. Extends ADR 0003 and ADR 0011.
+Status: Superseded by ADR 0025, 2026-12-20 (accepted 2026-11-30). Plan §4, §4.1, §9, §11, §12. Extended ADR 0003 and
+ADR 0011.
+
+Note (2026-12-20): `vnr import` is removed by ADR 0024 (decision 13), with its feed reads and `--fetch-on-server`:
+`vnr` reads no feed any more, and uses `FeedSources` only to resolve `vnr feeds add|remove --from`. The server's
+`versions:import`, its fetch guard and the watcher stay until the server shrinks.
+Note (2026-12-20): superseded by ADR 0025, the server shrink: `Versioneer.Feeds`, `versions:import`, the fetch guard and
+the settings `Versioneer:Feeds:*` are removed.
 
 ## Context
 

@@ -22,6 +22,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.Extensions.DependencyInjection;
+using Versioneer.Development.Testing;
 
 /// <summary>A real server instance (Kestrel on a free local port), as a separate VM would run it.</summary>
 public sealed class ServerInstance : IAsyncDisposable
@@ -36,9 +37,6 @@ public sealed class ServerInstance : IAsyncDisposable
 
     public HttpClient Client { get; }
 
-    /// <summary>Gets the server's services, e.g. its <c>FeedWorker</c>.</summary>
-    public IServiceProvider Services => this.app.Services;
-
     public string TokenUrl => new Uri(this.Client.BaseAddress!, "/v1/auth/token").ToString();
 
     /// <summary>Gets the audience OIDC tokens are requested for: the server's URL.</summary>
@@ -50,15 +48,11 @@ public sealed class ServerInstance : IAsyncDisposable
         [
             "--urls=http://127.0.0.1:0",
             $"--ConnectionStrings:{ServerApp.ConnectionStringName}={connectionString}",
+            $"--{ServerApp.ProviderKey}={TestDatabase.Provider}",
             $"--Versioneer:Api:AllowAnonymous={allowAnonymous}",
             $"--Versioneer:Auth:SigningKey={TestKeys.SigningKeyPem}",
             $"--Versioneer:Admin:PublicKey={TestKeys.AdminPublicKeyPem}",
             "--Logging:LogLevel:Default=Warning",
-
-            // Tests drive the feed worker themselves (FeedWorker.RunDueJobsAsync), and never reach nuget.org; a test
-            // that wants either turns it back on in its own arguments, which come later and win.
-            "--Versioneer:Feeds:Worker:Enabled=false",
-            "--Versioneer:Feeds:DefaultExpectedFeeds=false",
             .. extraArgs,
         ]);
         await ServerApp.InitializeAsync(app, CancellationToken.None);
@@ -68,8 +62,8 @@ public sealed class ServerInstance : IAsyncDisposable
     }
 
     /// <summary>Gets an access token for a key.</summary>
-    public async Task<(int Status, JsonElement Body)> TokenAsync(ECDsa key, string keyId, string? runId = null, string? audience = null, TimeSpan? lifetime = null) =>
-        await this.TokenWithAssertionAsync(TestKeys.Assertion(key, keyId, audience ?? this.TokenUrl, runId, lifetime));
+    public async Task<(int Status, JsonElement Body)> TokenAsync(ECDsa key, string keyId, string? audience = null, TimeSpan? lifetime = null) =>
+        await this.TokenWithAssertionAsync(TestKeys.Assertion(key, keyId, audience ?? this.TokenUrl, lifetime));
 
     public async Task<(int Status, JsonElement Body)> TokenWithAssertionAsync(string assertion)
     {
@@ -103,8 +97,9 @@ public sealed class ServerInstance : IAsyncDisposable
         return status == 200 ? body.GetProperty("access_token").GetString()! : throw new InvalidOperationException($"Admin token: {status} {body}");
     }
 
-    public Task<(int Status, JsonElement Body)> NextAsync(string ecosystem, string name, JsonObject body, string? token = null) =>
-        this.SendAsync(HttpMethod.Post, $"/v1/packages/{ecosystem}/{name}/versions:next", body, token);
+    /// <summary>Takes a package's lease for ten minutes.</summary>
+    public Task<(int Status, JsonElement Body)> TakeLeaseAsync(string ecosystem, string name, string? token, string? commit = null) =>
+        this.SendAsync(HttpMethod.Post, $"/v1/packages/{ecosystem}/{name}/leases", new JsonObject { ["stage"] = "production", ["commit"] = commit, ["holdSeconds"] = 600 }, token);
 
     public async Task<(int Status, JsonElement Body)> SendAsync(HttpMethod method, string path, JsonNode? body = null, string? token = null)
     {

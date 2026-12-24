@@ -14,7 +14,7 @@ internal sealed class VersioneerApiException : Exception
 {
     /// <summary>Initializes a new instance of the <see cref="VersioneerApiException"/> class.</summary>
     /// <param name="status">The HTTP status, or 0 when the server couldn't be reached.</param>
-    /// <param name="code">The problem's <c>code</c> (or the OAuth <c>error</c>), e.g. <c>SchemeRequired</c>.</param>
+    /// <param name="code">The problem's <c>code</c> (or the OAuth <c>error</c>), e.g. <c>LeaseEnded</c>.</param>
     /// <param name="message">The message.</param>
     /// <param name="innerException">The cause.</param>
     public VersioneerApiException(int status, string code, string message, Exception? innerException = null)
@@ -29,7 +29,4 @@ internal sealed class VersioneerApiException : Exception
 
     /// <summary>Gets the error code.</summary>
     public string Code { get; }
-
-    /// <summary>Gets how long the server asked to wait before trying again (<c>Retry-After</c>), or <c>null</c>.</summary>
-    public TimeSpan? RetryAfter { get; init; }
 }

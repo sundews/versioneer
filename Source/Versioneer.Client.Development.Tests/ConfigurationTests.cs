@@ -91,6 +91,56 @@ public sealed class ConfigurationTests
     }
 
     [Test]
+    public async Task The_release_settings_are_read_and_have_defaults()
+    {
+        var config = VersioneerConfigReader.Parse(
+            """
+            scheme: three-part
+            patchStep: 10
+            remote: upstream
+            markerPrefix: refs/custom/pending/
+            tagPattern: " Unit/v.* "
+            """,
+            null);
+
+        config.PatchStep.Should().Be(10);
+        config.Remote.Should().Be("upstream");
+        config.MarkerPrefix.Should().Be("refs/custom/pending/");
+        config.TagPattern.Should().Be("Unit/v.*");
+        VersioneerConfigReader.Parse("patchStep: 100", null).PatchStep.Should().Be(100, "without a scheme the client numbers with three-part");
+        VersioneerConfigReader.Parse("patchStep: 1\nscheme: four-part", null).PatchStep.Should().Be(1);
+
+        var defaults = VersioneerConfigReader.Parse("package: nuget/A", null);
+        defaults.PatchStep.Should().Be(1);
+        defaults.Remote.Should().BeNull();
+        defaults.MarkerPrefix.Should().BeNull();
+        defaults.TagPattern.Should().BeNull();
+        VersioneerConfig.Empty.PatchStep.Should().Be(1);
+        await Task.CompletedTask;
+    }
+
+    [Test]
+    [Arguments("patchStep: 5", "versioneer.yml: patchStep must be 1, 10 or 100; 5 isn't.")]
+    [Arguments("patchStep: ten", "versioneer.yml: patchStep must be 1, 10 or 100; ten isn't.")]
+    [Arguments("patchStep: -10", "versioneer.yml: patchStep must be 1, 10 or 100; -10 isn't.")]
+    [Arguments("patchStep: [10]", "versioneer.yml: 'patchStep' must be a single value.")]
+    [Arguments("scheme: four-part\npatchStep: 10", "versioneer.yml: patchStep 10 leaves room for hotfixes, which only the scheme three-part has; the scheme is four-part. Set patchStep to 1, or remove it.")]
+    [Arguments("scheme: calendar:YYYY.MM.N\npatchStep: 100", "versioneer.yml: patchStep 100 leaves room for hotfixes, which only the scheme three-part has; the scheme is calendar:YYYY.MM.N.*")]
+    [Arguments("remote: -upload-pack=x", "versioneer.yml: remote: The remote '-upload-pack=x' must be*")]
+    [Arguments("markerPrefix: refs/tags/pending/", "versioneer.yml: markerPrefix: The marker prefix 'refs/tags/pending/' must start with refs/*")]
+    [Arguments("markerPrefix: refs/versioneer/pending", "versioneer.yml: markerPrefix: The marker prefix*end with /*")]
+    [Arguments("tagPattern: v[0-9]*", "versioneer.yml: tagPattern: The tag pattern 'v[0-9]*' must be*")]
+    [Arguments("tagPattern: v.", "versioneer.yml: tagPattern: The tag pattern 'v.' must be*")]
+    [Arguments("patchstep: 10", "versioneer.yml: unknown setting 'patchstep'. Known: server, package, scheme, base, stages, bump, write, patchStep, remote, markerPrefix, tagPattern.")]
+    public async Task Invalid_release_settings_are_explained(string yaml, string message)
+    {
+        var parse = () => VersioneerConfigReader.Parse(yaml, null);
+
+        parse.Should().Throw<FormatException>().WithMessage(message);
+        await Task.CompletedTask;
+    }
+
+    [Test]
     public async Task An_empty_file_is_an_empty_configuration()
     {
         var config = VersioneerConfigReader.Parse(string.Empty, "x/versioneer.yml");

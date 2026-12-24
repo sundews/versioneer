@@ -15,7 +15,7 @@ using Microsoft.Extensions.Configuration;
 /// <param name="SigningKey">The PEM, or a path to it, of the key that signs access tokens (<c>Versioneer:Auth:SigningKey</c>).</param>
 /// <param name="NextSigningKey">The next signing key, published in the JWKS ahead of a rotation (<c>Versioneer:Auth:NextSigningKey</c>).</param>
 /// <param name="AdminPublicKey">The bootstrap admin's public key (<c>Versioneer:Admin:PublicKey</c>), or <c>null</c>.</param>
-/// <param name="AllowAnonymous">Development only: serve every request without a token, with full access (<c>Versioneer:Api:AllowAnonymous</c>).</param>
+/// <param name="AllowAnonymous">Development only: serve every request without a token, with the admin's access (<c>Versioneer:Api:AllowAnonymous</c>).</param>
 internal sealed record AuthSettings(string? PublicUrl, string? SigningKey, string? NextSigningKey, string? AdminPublicKey, bool AllowAnonymous)
 {
     /// <summary>The audience of Versioneer's access tokens.</summary>

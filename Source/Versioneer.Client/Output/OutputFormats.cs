@@ -26,11 +26,20 @@ internal static class OutputFormats
     public static readonly string[] Names =
     [
         "PackageId", "Package", "Ecosystem", "Version", "FullVersion", "Stage", "IsStable", "Line", "Scheme", "Bump", "Metadata",
-        "VersionMajor", "VersionMinor", "VersionPatch", "VersionRevision", "VersionRelease", "Allocated", "Reused", "LineMoved", "Hotfix", "DQ", "NL",
+        "VersionMajor", "VersionMinor", "VersionPatch", "VersionRevision", "VersionRelease", "Allocated", "Reused", "LineMoved", "Hotfix", "MarkerId", "DQ", "NL",
     ];
 
-    /// <summary>The names a format of <c>vnr prepare</c> can use (ADR 0022).</summary>
-    public static readonly string[] PrepareNames = ["Lease", "BaseVersion", "BaseCommit", "BaseSource", "Hotfix", "Stage", "IsStable", "Package", "PackageId", "Ecosystem", "DQ", "NL"];
+    /// <summary>The names a format of <c>vnr prepare</c> can use (ADR 0022, ADR 0024).</summary>
+    public static readonly string[] PrepareNames = ["Lease", "BaseVersion", "BaseCommit", "BaseSource", "BaseSince", "ReusedVersion", "Hotfix", "Stage", "IsStable", "Package", "PackageId", "Ecosystem", "DQ", "NL"];
+
+    /// <summary>
+    /// The names a format of <c>vnr complete</c> can use (ADR 0024). <c>Result</c> is <c>completed</c>,
+    /// <c>already-completed</c>, <c>kept</c>, <c>abandoned</c> or <c>nothing</c>.
+    /// </summary>
+    public static readonly string[] CompleteNames = ["Version", "Outcome", "Result", "Tag", "DQ", "NL"];
+
+    /// <summary>The names a format of <c>vnr tag list</c> can use, once per release tag or marker. <c>State</c> is <c>released</c> or <c>pending</c>.</summary>
+    public static readonly string[] TagListNames = ["Version", "State", "Tag", "Ref", "ObjectId", "Commit", "Created", "OnHead", "Run", "RunAttempt", "Stage", "DQ", "NL"];
 
     private static readonly Regex Redirect = new(@"^(?:>(?<FilePath>[^\|]+)?\|)(?<Format>.*)$", RegexOptions.Singleline | RegexOptions.CultureInvariant);
     private static readonly UTF8Encoding Utf8 = new(false);
@@ -128,6 +137,7 @@ internal static class OutputFormats
             Bool(output.Reused),
             Bool(output.LineMoved),
             Bool(output.Hotfix),
+            output.MarkerId ?? string.Empty,
             "\"",
             Environment.NewLine,
         ];
@@ -146,10 +156,11 @@ internal static class OutputFormats
 /// <param name="Line">The version's line.</param>
 /// <param name="Scheme">The package's scheme.</param>
 /// <param name="Bump">The bump that was asked for, or <c>none</c>.</param>
-/// <param name="Allocated">Whether the version was allocated.</param>
+/// <param name="Allocated">Whether the version was allocated: reserved by this run (ADR 0024).</param>
 /// <param name="Reused">Whether an earlier attempt of the run already got it.</param>
-/// <param name="LineMoved">Whether the line moved.</param>
-/// <param name="Hotfix">Whether the version is a hotfix of the lease's release base (ADR 0023).</param>
+/// <param name="LineMoved">Whether the line moved: for <c>vnr conclude</c>, a stable version without a release base or above the base's line.</param>
+/// <param name="Hotfix">Whether the version is a hotfix of the release base (ADR 0023).</param>
+/// <param name="MarkerId">The object ID of the pending marker <c>vnr conclude</c> reserved (ADR 0024), for <c>vnr complete --marker</c>; empty otherwise, also when a re-run reuses an earlier attempt's marker.</param>
 internal sealed record VersionOutput(
     string Ecosystem,
     string Name,
@@ -163,4 +174,5 @@ internal sealed record VersionOutput(
     bool Allocated,
     bool Reused,
     bool LineMoved,
-    bool Hotfix = false);
+    bool Hotfix = false,
+    string? MarkerId = null);

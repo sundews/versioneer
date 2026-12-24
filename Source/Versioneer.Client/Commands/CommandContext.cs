@@ -13,6 +13,7 @@ using System.IO;
 using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
+using Versioneer.Client.ReleaseStore;
 
 /// <summary>
 /// What a command reads from and writes to. Results (the version, a token) go to <see cref="Out"/> so scripts can
@@ -44,6 +45,18 @@ internal sealed class CommandContext
     /// </summary>
     public Action<KeeperStart>? StartKeeper { get; init; }
 
+    /// <summary>
+    /// Gets what creates the repository history and the release store for a repository and naming; replaced in tests.
+    /// By default, <see cref="CreateReleaseStores"/> builds <see cref="GitRepositoryHistory"/> and <see cref="GitReleaseStore"/>.
+    /// </summary>
+    public Func<ReleaseStoreSettings, (IRepositoryHistory History, IReleaseStore Store)>? ReleaseStores { get; init; }
+
+    /// <summary>
+    /// Gets the clock of prerelease labels and of the tagger time of release tags and pending markers; replaced in
+    /// tests. By default, <see cref="Now"/> gives <see cref="DateTime.UtcNow"/>.
+    /// </summary>
+    public Func<DateTime>? UtcNow { get; init; }
+
     /// <summary>Gets the context of the process.</summary>
     /// <returns>The context.</returns>
     public static CommandContext ForProcess() => new()
@@ -53,6 +66,25 @@ internal sealed class CommandContext
         Environment = System.Environment.GetEnvironmentVariable,
         WorkingDirectory = Directory.GetCurrentDirectory(),
     };
+
+    /// <summary>Gets the current time in UTC, from <see cref="UtcNow"/> when it is set.</summary>
+    /// <returns>The time.</returns>
+    public DateTime Now() => this.UtcNow?.Invoke() ?? DateTime.UtcNow;
+
+    /// <summary>Creates the repository history and the release store, through <see cref="ReleaseStores"/> when it is set.</summary>
+    /// <param name="settings">The repository and the naming.</param>
+    /// <returns>The history and the store.</returns>
+    public (IRepositoryHistory History, IReleaseStore Store) CreateReleaseStores(ReleaseStoreSettings settings)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        if (this.ReleaseStores != null)
+        {
+            return this.ReleaseStores(settings);
+        }
+
+        var history = new GitRepositoryHistory(settings.Directory);
+        return (history, new GitReleaseStore(settings.Directory, settings.Naming, history, new TaggerIdentity(this.Environment, this.Now)));
+    }
 
     /// <summary>Resolves a path against the working directory.</summary>
     /// <param name="path">The path.</param>

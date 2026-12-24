@@ -11,27 +11,31 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
-using System.Net.Http;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Versioneer.Client.Api;
 using Versioneer.Client.Configuration;
 using Versioneer.Client.Output;
+using Versioneer.Client.ReleaseStore;
 using Versioneer.Client.Runs;
 using Versioneer.Domain.Versioning;
 
 /// <summary>
-/// <c>vnr prepare</c> (ADR 0022): before the version analysis of a stable build, takes the package's lease, waits in
-/// line until it holds it, finds the release base (the highest stable version on HEAD's history) while it holds it,
-/// stores the base on the lease and starts the lease keeper. With a patch step above 1 it also tells whether the build is
-/// a hotfix of the base, and stores that with it (ADR 0023); it looks for a hotfix on the stage's hotfix branches only,
-/// unless <c>--hotfix</c> says otherwise. A prerelease build needs no lease: the lease is <c>none</c>; on a hotfix branch
-/// it looks for a hotfix without a lease, so the outputs say what <c>vnr conclude</c> will preview, and otherwise it makes
-/// no call to the server.
+/// <c>vnr prepare</c> (ADR 0022, ADR 0024): before the version analysis of a stable build, takes the package's lease,
+/// waits in line until it holds it, then fetches the release tags and pending markers and finds the release base (the
+/// highest of them on HEAD's history) while it holds it, and starts the lease keeper. A re-run of a run that reserved a
+/// version already gets it as <c>ReusedVersion</c>; a commit released already (or reserved by another run) is refused
+/// unless <c>--force-version</c> is given. With a patch step above 1 it also tells whether the build is a hotfix of the
+/// base (ADR 0023); it looks for a hotfix on the stage's hotfix branches only, unless <c>--hotfix</c> says otherwise. A
+/// prerelease build (and the built-in stage <c>none</c>) needs no lease: the lease is <c>none</c>, and the base comes from
+/// one <c>ls-remote</c> merged with the local refs, or the local refs only with <c>--offline</c>.
 /// </summary>
 internal static class PrepareCommand
 {
+    /// <summary>How long a stable build in CI waits for a server that is asleep, and for its database.</summary>
+    internal static readonly TimeSpan WakeUpPatience = TimeSpan.FromMinutes(4);
+
     private static readonly Regex Duration = new(@"^\s*(?<Value>\d+(?:\.\d+)?)\s*(?<Unit>ms|s|m|h)?\s*$", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
 
     /// <summary>Runs the command.</summary>
@@ -44,58 +48,95 @@ internal static class PrepareCommand
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(options);
-        if (string.IsNullOrWhiteSpace(options.StageFile))
-        {
-            throw new FormatException("vnr prepare needs --stage-file, the file spt stage --stage-file wrote.");
-        }
-
-        var hold = ParseDuration(NextCommand.OptionValue(options.LeaseTime)) ?? Leases.DefaultHold;
+        var hold = ParseDuration(Builds.OptionValue(options.LeaseTime)) ?? Leases.DefaultHold;
         var hotfix = Hotfixes.Parse(options.Hotfix);
-        var file = await StageFile.ReadAsync(context.FullPath(options.StageFile), options.StageFile, cancellationToken).ConfigureAwait(false);
-        var run = CiRun.Detect(context.Environment);
-        using var session = Session.Create(context, options.Server, run?.Ref);
-        var configured = Configured(session.Config, file);
-        var isStable = configured != null ? StageMatcher.Create(configured, file.Prefix, file.Postfix).IsStable : file.IsStable;
-        if (isStable == null)
-        {
-            throw new FormatException($"The stage file '{options.StageFile}' has no isStable, and {VersioneerConfigReader.FileName} has no stage named like it.");
-        }
-
+        var source = await StageResolver.ReadAsync(context, options.StageFile, options.Stage, options.Ref, cancellationToken).ConfigureAwait(false);
+        var ci = CiRun.Detect(context.Environment);
+        var run = RunIdentity.Resolve(ci, options.Run, options.RunAttempt);
+        using var session = Session.Create(context, options.Server);
+        var stage = StageResolver.Resolve(session, source, null);
         var package = options.Package ?? session.Config.Package;
-        var stage = string.IsNullOrEmpty(file.Stage) ? file.Name : file.Stage;
-        if (isStable == false)
+        var releases = LocalReleases.Create(session, options.TagPattern, options.Remote);
+        if (!stage.IsStable)
         {
-            session.Log($"Stage {file.Name} builds prereleases, which need no lease: lease {Leases.None}.");
+            session.Log(StageResolver.IsBuiltInNone(session.Config, stage)
+                ? $"Stage: {StageMatcher.NoneStage} (built-in), which builds prereleases and needs no lease: lease {Leases.None}."
+                : $"Stage {stage.Name} builds prereleases, which need no lease: lease {Leases.None}.");
+            var (built, builtSource) = await Builds.CommitWithSourceAsync(session, options.Commit, cancellationToken).ConfigureAwait(false);
+            var loaded = await releases.LoadForPrereleaseAsync(built, options.Offline, cancellationToken).ConfigureAwait(false);
+            var step = package == null ? PatchSteps.For(null, session.Config.PatchStep) : LocalReleases.Scheme(session.Config, null, package).PatchStep;
             var preview = await Hotfixes.PrereleaseAsync(
                 session,
-                options.Package,
-                token => NextCommand.CommitWithSourceAsync(session, options.Commit, token),
+                package ?? "the package",
+                releases.History,
+                releases.Naming.TagPattern,
+                _ => Task.FromResult(loaded),
+                _ => Task.FromResult((built, builtSource)),
                 hotfix,
-                file.HotfixBranch,
-                stage,
-                NextCommand.OptionValue(options.TagPattern),
+                stage.HotfixBranch,
+                stage.Name,
+                step,
                 cancellationToken).ConfigureAwait(false);
-            Write(session, options, Leases.None, preview, file.Name, false, package);
+            var found = preview ?? BaseOf(session, loaded, releases.Naming.TagPattern, built);
+            Write(session, options, Leases.None, found, null, stage.Name, false, package);
             return 0;
         }
 
         package = session.Package(options.Package);
+        var (_, _, patchStep) = LocalReleases.Scheme(session.Config, null, package);
         var directory = context.WorkingDirectory;
-        await ReleaseBase.RequireHistoryAsync(directory, cancellationToken).ConfigureAwait(false);
-        var (commit, source) = await NextCommand.CommitWithSourceAsync(session, options.Commit, cancellationToken).ConfigureAwait(false);
-        if (commit == null || await Git.ResolveCommitAsync(directory, commit, cancellationToken).ConfigureAwait(false) == null)
+        await ReleaseBase.RequireHistoryAsync(releases.History, directory, cancellationToken).ConfigureAwait(false);
+        var (commit, commitSource) = await Builds.CommitWithSourceAsync(session, options.Commit, cancellationToken).ConfigureAwait(false);
+        if (commit == null || await releases.History.ResolveRevisionAsync(commit, cancellationToken).ConfigureAwait(false) == null)
         {
-            throw new FormatException($"The commit{(commit == null ? string.Empty : $" {commit}")} ({source}) isn't in this repository, so its release base can't be found.");
+            throw new FormatException($"The commit{(commit == null ? string.Empty : $" {commit}")} ({commitSource}) isn't in this repository, so its release base can't be found.");
         }
 
-        session.Log($"Stage {file.Name} builds a stable version of {package} from {ReleaseBase.Short(commit)} ({source}): taking the package's lease.");
-        var lease = await Leases.TakeAsync(session, package, file.Name, commit, hold, cancellationToken).ConfigureAwait(false);
+        session.Log($"Stage {stage.Name} builds a stable version of {package} from {ReleaseBase.Short(commit)} ({commitSource}): taking the package's lease.");
+        if (session.Run != null)
+        {
+            // Only in CI: at a terminal, a wrong address should show at once.
+            await session.RequireClient.WaitUntilAwakeAsync(WakeUpPatience, session.Log, cancellationToken).ConfigureAwait(false);
+        }
+
+        var lease = await Leases.TakeAsync(session, package, stage.Name, commit, hold, cancellationToken).ConfigureAwait(false);
         try
         {
-            var decided = Hotfixes.Decide(hotfix, file.HotfixBranch, stage, session);
-            var found = await ReleaseBase.FindAsync(session, package, commit, NextCommand.OptionValue(options.TagPattern), decided == null ? lease.PatchStep : PatchSteps.Default, cancellationToken).ConfigureAwait(false);
+            var loaded = await releases.LoadForStableAsync(commit, cancellationToken).ConfigureAwait(false);
+            var catalog = loaded.Catalog;
+            ReleaseRef? reused = null;
+            if (run == null)
+            {
+                session.Log($"vnr: warning: {Reruns.NoRunIdentity}");
+            }
+            else if (catalog.FindRun(run) is { } previous)
+            {
+                Reruns.CheckCommit(previous, commit, run);
+                reused = previous;
+                catalog = LocalReleases.Without(catalog, previous);
+                session.Log($"Re-run of {run.Run}: {previous.Version.ToNormalizedString()} ({Reruns.Describe(previous)}) already belongs to this run, and vnr conclude reuses it.");
+            }
+
+            if (reused == null && Builds.OptionValue(options.ForceVersion) == null)
+            {
+                Reruns.CheckSecondRelease(catalog, commit, run, releases.Naming);
+            }
+
+            var decided = Hotfixes.Decide(hotfix, stage.HotfixBranch, stage.Name, session);
+            var found = await ReleaseBase.FromCatalogAsync(session, releases.History, catalog, catalog.Base, releases.Naming.TagPattern, commit, decided == null ? patchStep : PatchSteps.Default, false, cancellationToken).ConfigureAwait(false);
             if (decided is { } chosen)
             {
+                // Fail before the build instead of in vnr conclude.
+                if (chosen && patchStep <= PatchSteps.Default)
+                {
+                    throw new FormatException($"--hotfix true, but {package} counts its patches in steps of 1, which leaves no room for a hotfix (HotfixNotAllowed). Leave --hotfix blank, or set patchStep in {VersioneerConfigReader.FileName} to 10 or 100.");
+                }
+
+                if (chosen && found.Version == null)
+                {
+                    throw new FormatException($"--hotfix true, but no release of {package} is on the history of {ReleaseBase.Short(commit)}: there is no release base to make a hotfix of (HotfixNotAllowed).");
+                }
+
                 found = found with { Hotfix = chosen };
                 if (hotfix is HotfixOption.True or HotfixOption.False)
                 {
@@ -104,14 +145,13 @@ internal static class PrepareCommand
                         : $"--hotfix false: an ordinary build from {found.Version ?? "(no release base)"}, without looking for releases on other histories.");
                 }
             }
-            else if (lease.PatchStep <= PatchSteps.Default)
+            else if (patchStep <= PatchSteps.Default)
             {
                 session.Log($"{package} counts its patches in steps of 1, which leaves no room for hotfixes: an ordinary build.");
             }
 
-            await session.RequireClient.SetLeaseBaseAsync(package, lease.Id, new LeaseBaseBody(found.Version, found.Commit, found.Hotfix), cancellationToken).ConfigureAwait(false);
             await LeaseKeeper.StartAsync(session, options.Server, package, lease, cancellationToken).ConfigureAwait(false);
-            Write(session, options, lease.Id.ToString("D", CultureInfo.InvariantCulture), found, file.Name, true, package);
+            Write(session, options, lease.Id.ToString("D", CultureInfo.InvariantCulture), found, reused?.Version.ToNormalizedString(), stage.Name, true, package);
             return 0;
         }
         catch
@@ -152,11 +192,20 @@ internal static class PrepareCommand
         return duration > TimeSpan.Zero ? duration : throw new FormatException($"--lease-time '{value}' must be longer than 0.");
     }
 
-    private static StageConfig? Configured(VersioneerConfig config, StageFile file) =>
-        (string.IsNullOrEmpty(file.VersionStage) ? null : config.Stages.FirstOrDefault(x => x.Name == file.VersionStage))
-        ?? (string.IsNullOrEmpty(file.Stage) ? null : config.Stages.FirstOrDefault(x => x.Name == file.Stage));
+    private static ReleaseBase.Found BaseOf(Session session, LoadedReleases loaded, string tagPattern, string? commit)
+    {
+        if (loaded.Base is not { } releaseBase)
+        {
+            session.Log($"No release yet: no release tag or pending marker matching {tagPattern} is on the history{(commit == null ? string.Empty : $" of {ReleaseBase.Short(commit)}")}.");
+            return new ReleaseBase.Found(null, null, null);
+        }
 
-    private static void Write(Session session, PrepareOptions options, string lease, ReleaseBase.Found? found, string stage, bool isStable, string? package)
+        var version = releaseBase.Version.ToNormalizedString();
+        session.Log($"Release base: {version} (commit {ReleaseBase.Short(releaseBase.Commit ?? string.Empty)}), from {releaseBase.RefName}.");
+        return new ReleaseBase.Found(version, releaseBase.Commit, ReleaseBase.SourceOf(releaseBase));
+    }
+
+    private static void Write(Session session, PrepareOptions options, string lease, ReleaseBase.Found? found, string? reusedVersion, string stage, bool isStable, string? package)
     {
         var (ecosystem, name) = package == null ? (string.Empty, string.Empty) : VersioneerClient.ParsePackage(package);
         if (options.OutputFormats is { Count: > 0 } formats)
@@ -167,6 +216,8 @@ internal static class PrepareCommand
                 found?.Version ?? string.Empty,
                 found?.Commit ?? string.Empty,
                 found?.Source ?? string.Empty,
+                found?.Since ?? string.Empty,
+                reusedVersion ?? string.Empty,
                 found?.Hotfix == true ? "true" : "false",
                 stage,
                 isStable,
@@ -187,17 +238,24 @@ internal static class PrepareCommand
 
 /// <summary>The options of <c>vnr prepare</c>.</summary>
 /// <param name="Server">The server options.</param>
-/// <param name="StageFile">The stage file <c>spt stage</c> wrote.</param>
+/// <param name="StageFile">The stage file <c>spt stage</c> wrote; excludes <paramref name="Stage"/> and <paramref name="Ref"/>.</param>
 /// <param name="Package">The package.</param>
 /// <param name="LeaseTime">How long to hold the lease once acquired, e.g. <c>15m</c>; the server caps it.</param>
 /// <param name="Commit">The commit that is built; git's <c>HEAD</c> by default.</param>
-/// <param name="TagPattern">The release tags' glob when no version with a commit is on the history, <c>v.*</c> by default.</param>
+/// <param name="TagPattern">The release tags, a prefix followed by <c>*</c>: <c>tagPattern</c> in <c>versioneer.yml</c>, else <c>v.*</c>, by default.</param>
 /// <param name="OutputFormats">spt-style output formats with <see cref="OutputFormats.PrepareNames"/>.</param>
 /// <param name="OutputFile">The file for <c>&gt;|format</c>.</param>
 /// <param name="Hotfix">
 /// Blank (or <c>null</c>) looks for a hotfix on the stage's hotfix branches only; <c>auto</c> looks on any branch;
 /// <c>true</c> or <c>false</c> decides without looking (ADR 0023).
 /// </param>
+/// <param name="Remote">The remote of the release tags and markers: <c>remote</c> in <c>versioneer.yml</c>, else <c>origin</c>, by default.</param>
+/// <param name="Run">The run, <c>&lt;host&gt;/&lt;repository&gt;/&lt;run id&gt;</c>; the CI system's by default.</param>
+/// <param name="RunAttempt">The run's attempt; the CI system's by default.</param>
+/// <param name="Offline">Whether a prerelease reads the local refs only, without <c>ls-remote</c>.</param>
+/// <param name="ForceVersion">A forced version: a commit released already isn't refused (choice C10).</param>
+/// <param name="Stage">A stage name: a configured stage, or a stage of its own (stable); the ref is matched without it.</param>
+/// <param name="Ref">The git ref the stages are matched against: the CI system's, else git's, by default.</param>
 internal sealed record PrepareOptions(
     ServerOptions Server,
     string? StageFile,
@@ -207,4 +265,11 @@ internal sealed record PrepareOptions(
     string? TagPattern = null,
     IReadOnlyList<string>? OutputFormats = null,
     string? OutputFile = null,
-    string? Hotfix = null);
+    string? Hotfix = null,
+    string? Remote = null,
+    string? Run = null,
+    string? RunAttempt = null,
+    bool Offline = false,
+    string? ForceVersion = null,
+    string? Stage = null,
+    string? Ref = null);

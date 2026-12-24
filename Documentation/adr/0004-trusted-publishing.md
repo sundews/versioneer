@@ -2,6 +2,10 @@
 
 Status: Accepted, 2026-11-26. Plan §7.
 
+Note (2026-12-20): partly superseded by ADR 0025. Deploy keys, the fallback, are removed: they couldn't take a package's
+lease (ADR 0022), and prereleases need no key. CI without OIDC tokens gets no stable version. The signed assertion (RFC
+7523) stays for the bootstrap admin key (ADR 0012).
+
 ## Context
 
 Long-lived API keys stored as CI secrets leak and are rarely rotated. nuget.org, npm, PyPI and crates.io have moved

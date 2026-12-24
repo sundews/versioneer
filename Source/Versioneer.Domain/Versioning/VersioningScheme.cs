@@ -10,6 +10,7 @@ namespace Versioneer.Domain.Versioning;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
+using Versioneer.Domain.Ecosystems;
 
 /// <summary>
 /// A package's versioning scheme (plan §3.2, ADR 0010): the shape of its versions, what a line is, and which operations
@@ -77,7 +78,7 @@ public sealed record VersioningScheme
         _ => [],
     };
 
-    /// <summary>Gets a value indicating whether the line comes from the client (base, bump, <c>PUT …/line</c>) rather than the date.</summary>
+    /// <summary>Gets a value indicating whether the line comes from the build (its release base, bump and configured base) rather than the date.</summary>
     public bool ManualLine => this.Kind != SchemeKind.Calendar;
 
     /// <summary>Parses a scheme name.</summary>
@@ -130,6 +131,32 @@ public sealed record VersioningScheme
     /// <exception cref="FormatException">The value isn't a scheme.</exception>
     public static VersioningScheme Parse(string value) =>
         TryParse(value, out var scheme, out var error) ? scheme : throw new FormatException(error);
+
+    /// <summary>Parses a scheme name for an ecosystem.</summary>
+    /// <param name="value">The value. Case-insensitive.</param>
+    /// <param name="ecosystem">The ecosystem.</param>
+    /// <returns>The scheme.</returns>
+    /// <exception cref="VersioningException">
+    /// The value isn't a scheme (<see cref="VersioningError.InvalidRequest"/>), or the ecosystem doesn't support it
+    /// (<see cref="VersioningError.SchemeNotSupportedForEcosystem"/>).
+    /// </exception>
+    public static VersioningScheme ParseFor(string value, IEcosystem ecosystem)
+    {
+        ArgumentNullException.ThrowIfNull(ecosystem);
+        if (!TryParse(value, out var scheme, out var error))
+        {
+            throw new VersioningException(VersioningError.InvalidRequest, error);
+        }
+
+        if (!ecosystem.SupportsScheme(scheme))
+        {
+            throw new VersioningException(
+                VersioningError.SchemeNotSupportedForEcosystem,
+                $"{ecosystem.Name} doesn't support {scheme}: its versions have exactly three parts.");
+        }
+
+        return scheme;
+    }
 
     /// <summary>Gets the line a version belongs to in this scheme.</summary>
     /// <param name="version">The version.</param>

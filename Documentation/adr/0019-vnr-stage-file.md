@@ -2,6 +2,10 @@
 
 Status: Accepted, 2026-12-14. Plan §5.4, §10.2. Extends ADR 0013.
 
+Note (2026-12-20): `vnr next` is removed by ADR 0024 (decision 13). `vnr prepare` and `vnr conclude` read the stage
+file as described here (`--stage-file`, which can't be combined with `--stage` or `--ref`); the prerelease options are
+`vnr conclude`'s.
+
 ## Context
 
 spt now selects the stage in a step of its own before restore (`spt stage`), because restore needs the stage's feeds,

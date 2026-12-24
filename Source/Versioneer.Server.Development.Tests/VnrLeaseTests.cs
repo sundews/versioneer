@@ -20,12 +20,14 @@ using AwesomeAssertions;
 using TUnit.Core;
 using Versioneer.Cli;
 using Versioneer.Client.Commands;
+using Versioneer.Client.ReleaseStore;
 using Versioneer.Client.Runs;
 using Versioneer.Development.Testing;
 
 /// <summary>
-/// The release pipeline with leases (ADR 0022): <c>vnr prepare</c> and <c>vnr conclude</c> as GitHub jobs with OIDC
-/// tokens against a real server, in a scratch git repository, with the lease keeper run in-process.
+/// The release pipeline with leases (ADR 0022, ADR 0024): <c>vnr prepare</c> and <c>vnr conclude</c> as GitHub jobs
+/// with OIDC tokens against a real server, in a scratch git repository with a local bare remote that keeps the release
+/// tags and pending markers, with the lease keeper run in-process. The server keeps the lease only.
 /// </summary>
 public sealed class VnrLeaseTests
 {
@@ -36,6 +38,8 @@ public sealed class VnrLeaseTests
     private FakeOidcIssuer? issuer;
     private ServerInstance? server;
     private string? directory;
+    private string? remoteDirectory;
+    private Dictionary<string, string>? gitEnvironment;
     private string? admin;
 
     private ServerInstance Server => this.server!;
@@ -44,13 +48,19 @@ public sealed class VnrLeaseTests
 
     private string Directory => this.directory!;
 
+    private string Remote => Path.Combine(this.remoteDirectory!, "remote.git");
+
     private string Url => this.Server.Client.BaseAddress!.ToString();
 
     [Before(Test)]
     public async Task InitializeAsync()
     {
         this.directory = System.IO.Directory.CreateTempSubdirectory("vnr-lease-").FullName;
-        if (TestDatabase.AdminConnectionString == null)
+        this.remoteDirectory = System.IO.Directory.CreateTempSubdirectory("vnr-lease-remote-").FullName;
+        var globalConfig = Path.Combine(this.remoteDirectory, "empty.gitconfig");
+        File.WriteAllText(globalConfig, string.Empty);
+        this.gitEnvironment = new Dictionary<string, string>(StringComparer.Ordinal) { ["GIT_CONFIG_NOSYSTEM"] = "1", ["GIT_CONFIG_GLOBAL"] = globalConfig };
+        if (!TestDatabase.IsConfigured())
         {
             return;
         }
@@ -77,6 +87,8 @@ public sealed class VnrLeaseTests
             File.WriteAllText(Path.Combine(this.Directory, "hotfix.json"), """{"schema":1,"stage":"production","versionStage":"","buildPromotion":"none","isStable":true,"prefix":"","postfix":"","hotfixBranch":true}""");
             File.WriteAllText(Path.Combine(this.Directory, "development-hotfix.json"), """{"schema":1,"stage":"development","versionStage":"dev","buildPromotion":"none","isStable":false,"prefix":"","postfix":"","hotfixBranch":true}""");
             await this.GitAsync("init", "-q", "-b", "main");
+            (await this.RunGitAsync(this.remoteDirectory, "init", "-q", "--bare", "-b", "main", this.Remote)).ExitCode.Should().Be(0);
+            await this.GitAsync("remote", "add", "origin", this.Remote);
         }
         catch
         {
@@ -107,20 +119,14 @@ public sealed class VnrLeaseTests
             this.database = null;
         }
 
-        if (this.directory != null)
-        {
-            foreach (var file in System.IO.Directory.EnumerateFiles(this.directory, "*", SearchOption.AllDirectories))
-            {
-                File.SetAttributes(file, FileAttributes.Normal);
-            }
-
-            System.IO.Directory.Delete(this.directory, true);
-            this.directory = null;
-        }
+        DeleteDirectory(this.directory);
+        this.directory = null;
+        DeleteDirectory(this.remoteDirectory);
+        this.remoteDirectory = null;
     }
 
     [Test]
-    [RequiresPostgres]
+    [RequiresDatabase]
     public async Task Each_stable_build_is_versioned_from_the_release_base_it_found_under_the_lease()
     {
         var first = await this.CommitAsync("first");
@@ -129,7 +135,7 @@ public sealed class VnrLeaseTests
         var minor = await this.ReleaseAsync("2002", "minor");
         await this.CommitAsync("a fix");
         var patch = await this.ReleaseAsync("2003", "patch");
-        var releases = await this.Server.SendAsync(HttpMethod.Get, "/v1/packages/nuget/Acme.Tool/versions?stable=true&withCommit=true", null, this.admin);
+        var markers = await this.MarkersAsync();
 
         initial.Prepared.Should().Match<Outputs>(x => x.BaseVersion == string.Empty && x.BaseCommit == string.Empty);
         initial.Version.Should().Be("1.0.0");
@@ -138,7 +144,7 @@ public sealed class VnrLeaseTests
         patch.Prepared.BaseVersion.Should().Be("1.1.0");
         patch.Prepared.BaseCommit.Should().Be(second);
         patch.Version.Should().Be("1.1.1", "patch is the next patch of the release base on three-part");
-        releases.Body.GetProperty("items").EnumerateArray().Select(x => x.GetProperty("version").GetString()).Should().Equal("1.1.1", "1.1.0", "1.0.0");
+        markers.Should().Equal("refs/versioneer/pending/v.1.0.0", "refs/versioneer/pending/v.1.1.0", "refs/versioneer/pending/v.1.1.1");
         await Task.WhenAll(this.keepers);
         this.keepers.Select(x => x.Result).Should().Equal(0, 0, 0);
         this.keeperStarts.Should().HaveCount(3);
@@ -149,7 +155,81 @@ public sealed class VnrLeaseTests
     }
 
     [Test]
-    [RequiresPostgres]
+    [RequiresDatabase]
+    public async Task Without_a_stage_file_prepare_and_conclude_match_the_ref_or_take_the_stage()
+    {
+        // The job runs on main, which matches dev here: --ref decides the stage of prepare and conclude alike.
+        File.WriteAllText(Path.Combine(this.Directory, "versioneer.yml"), $"server: {this.Url}\npackage: {Package}\nscheme: three-part\nbase: \"1.0\"\nstages:\n  production: {{ match: \"refs/heads/release/.+\" }}\n  dev: {{ match: \"refs/heads/(main|feature/.+)\", prerelease: \"u{{DateTime}}-{{Stage}}\" }}\n");
+        await this.CommitAsync("first");
+        string[] prepareOutputs = ["-o", "lease={Lease}{NL}", "stage={Stage}{NL}", "stable={IsStable}{NL}"];
+
+        var fromCi = await this.VnrAsync("3000", ["prepare", .. prepareOutputs]);
+        var prepared = await this.VnrAsync("3001", ["prepare", "--ref", "refs/heads/release/1", .. prepareOutputs]);
+        var lease = Values(prepared.Output).GetValueOrDefault("lease");
+        var concluded = await this.VnrAsync("3001", ["conclude", "--lease", lease ?? string.Empty, "--ref", "refs/heads/release/1", "-o", "version={FullVersion} {Stage}{NL}"]);
+        var prerelease = await this.VnrAsync("3002", ["conclude", "--lease", Leases.None, "-o", "{FullVersion}"]);
+        var named = await this.VnrAsync("3003", ["conclude", "--lease", Leases.None, "--stage", "dev", "--ref", "refs/heads/release/1", "-o", "{FullVersion}"]);
+        var both = await this.VnrAsync("3004", ["prepare", "--stage-file", "production.json", "--ref", "refs/heads/release/1"]);
+
+        fromCi.Code.Should().Be(0, fromCi.Error);
+        Values(fromCi.Output).Should().Contain("lease", Leases.None).And.Contain("stage", "dev").And.Contain("stable", "False");
+        prepared.Code.Should().Be(0, prepared.Error);
+        Values(prepared.Output).Should().Contain("stage", "production").And.Contain("stable", "True");
+        lease.Should().MatchRegex("^[0-9a-f-]{36}$", "--ref makes the stage stable, so prepare takes the lease");
+        concluded.Code.Should().Be(0, concluded.Error);
+        concluded.Output.Should().Be($"version=1.0.0 production{Environment.NewLine}");
+        prerelease.Code.Should().Be(0, prerelease.Error);
+        prerelease.Output.Should().MatchRegex(@"^1\.0\.1-u\d{8}-\d{6}-dev$");
+        named.Code.Should().Be(0, named.Error);
+        named.Output.Should().MatchRegex(@"^1\.0\.1-u\d{8}-\d{6}-dev$", "--stage wins over the ref");
+        both.Code.Should().Be(1);
+        both.Error.Should().Contain("--stage-file can't be combined with --ref");
+        (await this.MarkersAsync()).Should().Equal("refs/versioneer/pending/v.1.0.0");
+    }
+
+    [Test]
+    [RequiresDatabase]
+    public async Task Complete_turns_the_marker_into_the_release_tag_the_next_build_finds_as_its_base()
+    {
+        var first = await this.CommitAsync("first");
+        var prepared = await this.VnrAsync("2601", Prepare());
+        var lease = Read(prepared.Output).Lease;
+        var concluded = await this.VnrAsync("2601", ["conclude", "--stage-file", "production.json", "--lease", lease!, "--job-status", "success", "--hotfix", Read(prepared.Output).Hotfix ?? string.Empty, "-o", "version={Version}{NL}", "marker={MarkerId}{NL}"]);
+        var values = Values(concluded.Output);
+        string[] completeOutputs = ["-o", "result={Result}{NL}", "tag={Tag}{NL}"];
+        var completed = await this.VnrAsync("2601", ["complete", "--version", values["version"], "--marker", values["marker"], "--publish-outcome", "success", .. completeOutputs]);
+        var repeated = await this.VnrAsync("2601", ["complete", "--version", values["version"], "--publish-outcome", "success", .. completeOutputs]);
+        var afterFailedConclude = await this.VnrAsync("2601", ["complete", "--version", string.Empty, "--publish-outcome", "success", .. completeOutputs]);
+        var tagMessage = await this.RunGitAsync(this.Remote, "for-each-ref", "--format=%(contents)", "refs/tags/v.1.0.0");
+        await this.CommitAsync("a fix");
+        var next = await this.VnrAsync("2602", ["prepare", "--stage-file", "production.json", "-o", "lease={Lease}{NL}", "baseVersion={BaseVersion}{NL}", "baseSource={BaseSource}{NL}", "baseCommit={BaseCommit}{NL}"]);
+        var nextValues = Values(next.Output);
+        var nextConcluded = await this.VnrAsync("2602", Conclude(nextValues["lease"], null));
+        var refs = await this.RunGitAsync(this.Remote, "for-each-ref", "--format=%(refname) %(objecttype)", "refs/tags/", "refs/versioneer/");
+
+        prepared.Code.Should().Be(0, prepared.Error);
+        concluded.Code.Should().Be(0, concluded.Error);
+        values["version"].Should().Be("1.0.0");
+        values["marker"].Should().MatchRegex("^[0-9a-f]{40}$", "conclude gives the marker's object for vnr complete --marker");
+        completed.Code.Should().Be(0, completed.Error);
+        Values(completed.Output).Should().Contain("result", "completed").And.Contain("tag", "v.1.0.0");
+        completed.Error.Should().Contain("Released 1.0.0: created v.1.0.0").And.Contain("in one atomic push");
+        repeated.Code.Should().Be(0, repeated.Error);
+        Values(repeated.Output)["result"].Should().Be("already-completed");
+        afterFailedConclude.Code.Should().Be(0, "an always() step after a failed conclude gets a blank version: " + afterFailedConclude.Error);
+        Values(afterFailedConclude.Output)["result"].Should().Be("nothing");
+        tagMessage.Output.Should().StartWith("1.0.0\n\n").And.Contain("Versioneer-Run: github.com/acme/Acme.Tool/2601").And.Contain("Versioneer-Run-Attempt: 1");
+        next.Code.Should().Be(0, next.Error);
+        nextValues["baseVersion"].Should().Be("1.0.0");
+        nextValues["baseSource"].Should().Be("tag", "the next build finds the release tag vnr complete created");
+        nextValues["baseCommit"].Should().Be(first);
+        nextConcluded.Code.Should().Be(0, nextConcluded.Error);
+        Read(nextConcluded.Output).Version.Should().Be("1.0.1");
+        refs.Output.Split('\n', StringSplitOptions.RemoveEmptyEntries).Should().Equal("refs/tags/v.1.0.0 tag", "refs/versioneer/pending/v.1.0.1 tag");
+    }
+
+    [Test]
+    [RequiresDatabase]
     public async Task A_build_waiting_in_line_finds_its_release_base_after_the_build_ahead_of_it_concluded()
     {
         await this.CommitAsync("first");
@@ -178,7 +258,7 @@ public sealed class VnrLeaseTests
     }
 
     [Test]
-    [RequiresPostgres]
+    [RequiresDatabase]
     public async Task An_older_commit_after_a_newer_release_is_refused_and_its_lease_released()
     {
         await this.CommitAsync("first");
@@ -196,36 +276,35 @@ public sealed class VnrLeaseTests
 
         Read(prepared.Output).BaseVersion.Should().Be("1.0.0");
         refused.Code.Should().Be(1);
-        refused.Error.Should().Contain("OutOfOrder (409)").And.Contain($"Released the lease {lease} of {Package}.");
+        refused.Error.Should().Contain("vnr: OutOfOrder: ").And.Contain($"Released the lease {lease} of {Package}.");
         state.Body.GetProperty("endReason").GetString().Should().Be("released");
         maintenance.Version.Should().Be("1.0.1", "no stable version above 1.0.0 is in line 1.0");
     }
 
     [Test]
-    [RequiresPostgres]
+    [RequiresDatabase]
     public async Task With_a_patch_step_a_branch_off_an_older_release_builds_a_hotfix_in_its_room()
     {
         var first = await this.CommitAsync("first");
         var initial = await this.ReleaseAsync("2601", null);
-        var stepped = await this.Server.SendAsync(HttpMethod.Patch, "/v1/packages/nuget/Acme.Tool", new JsonObject { ["patchStep"] = 10 }, this.admin);
+        this.SetPatchStep(10);
         await this.CommitAsync("a feature");
         var ordinary = await this.VnrAsync("2602", PrepareWithHotfix());
         var ordinaryVersion = await this.VnrAsync("2602", Conclude(Read(ordinary.Output).Lease, "patch"));
         await this.GitAsync("checkout", "-q", "-b", "hotfix", first);
         await this.CommitAsync("a fix");
         var hotfix = await this.VnrAsync("2603", PrepareWithHotfix("hotfix.json"));
-        var hotfixVersion = await this.VnrAsync("2603", Conclude(Read(hotfix.Output).Lease, null, "hotfix.json"));
+        var hotfixVersion = await this.VnrAsync("2603", ConcludeAfter(hotfix, null, "hotfix.json"));
         await this.GitAsync("checkout", "-q", "-b", "another-hotfix", first);
         await this.CommitAsync("another fix");
         var second = await this.VnrAsync("2604", PrepareWithHotfix("hotfix.json"));
-        var refused = await this.VnrAsync("2604", Conclude(Read(second.Output).Lease, "patch", "hotfix.json"));
+        var refused = await this.VnrAsync("2604", ConcludeAfter(second, "patch", "hotfix.json"));
         await this.GitAsync("checkout", "-q", "main");
         await this.CommitAsync("another feature");
         var next = await this.VnrAsync("2605", PrepareWithHotfix());
         var nextVersion = await this.VnrAsync("2605", Conclude(Read(next.Output).Lease, "patch"));
 
         initial.Version.Should().Be("1.0.0");
-        stepped.Status.Should().Be(200, stepped.Body.ToString());
         ordinary.Output.Should().Contain("hotfix=false");
         ordinary.Error.Should().Contain("Not a hotfix branch (stage production matched no Hotfix group), so not a hotfix.");
         Read(ordinaryVersion.Output).Version.Should().Be("1.0.10", "the ordinary patches count in steps of 10");
@@ -237,18 +316,18 @@ public sealed class VnrLeaseTests
         hotfixVersion.Error.Should().Contain("a hotfix of the release base");
         second.Output.Should().Contain("hotfix=true");
         refused.Code.Should().Be(1);
-        refused.Error.Should().Contain("HotfixRoomTaken (409)").And.Contain("1.0.1");
+        refused.Error.Should().Contain("vnr: HotfixRoomTaken: ").And.Contain("1.0.1");
         next.Output.Should().Contain("baseVersion=1.0.10").And.Contain("hotfix=false");
         Read(nextVersion.Output).Version.Should().Be("1.0.20");
     }
 
     [Test]
-    [RequiresPostgres]
+    [RequiresDatabase]
     public async Task Main_taken_for_a_hotfix_after_a_branch_released_above_it_can_bump_to_a_new_line_with_hotfix_false()
     {
         var first = await this.CommitAsync("first");
         await this.ReleaseAsync("2701", null);
-        await this.Server.SendAsync(HttpMethod.Patch, "/v1/packages/nuget/Acme.Tool", new JsonObject { ["patchStep"] = 10 }, this.admin);
+        this.SetPatchStep(10);
         await this.GitAsync("checkout", "-q", "-b", "feature", first);
         await this.CommitAsync("a feature");
         var branch = await this.VnrAsync("2702", PrepareWithHotfix());
@@ -258,28 +337,28 @@ public sealed class VnrLeaseTests
         var notHotfixBranch = await this.VnrAsync("2708", PrepareWithHotfix());
         await this.VnrAsync("2708", [.. Conclude(Read(notHotfixBranch.Output).Lease, null), "--job-status", "cancelled"]);
         var detected = await this.VnrAsync("2703", [.. PrepareWithHotfix(), "--hotfix", "auto"]);
-        var minorRefused = await this.VnrAsync("2703", Conclude(Read(detected.Output).Lease, "minor"));
+        var minorRefused = await this.VnrAsync("2703", ConcludeAfter(detected, "minor"));
         var invalid = await this.VnrAsync("2704", [.. PrepareWithHotfix(), "--hotfix", "maybe"]);
         var ordinary = await this.VnrAsync("2705", [.. PrepareWithHotfix(), "--hotfix", "false"]);
-        var patchRefused = await this.VnrAsync("2705", Conclude(Read(ordinary.Output).Lease, "patch"));
+        var patchRefused = await this.VnrAsync("2705", ConcludeAfter(ordinary, "patch"));
         var newLine = await this.VnrAsync("2706", [.. PrepareWithHotfix(), "--hotfix", "false"]);
-        var newLineVersion = await this.VnrAsync("2706", Conclude(Read(newLine.Output).Lease, "minor"));
+        var newLineVersion = await this.VnrAsync("2706", ConcludeAfter(newLine, "minor"));
         await this.CommitAsync("an urgent fix");
         var forced = await this.VnrAsync("2707", [.. PrepareWithHotfix(), "--hotfix", "true"]);
-        var forcedVersion = await this.VnrAsync("2707", Conclude(Read(forced.Output).Lease, null));
+        var forcedVersion = await this.VnrAsync("2707", ConcludeAfter(forced, null));
 
         Read(branchVersion.Output).Version.Should().Be("1.0.10");
         notHotfixBranch.Output.Should().Contain("baseVersion=1.0.0").And.Contain("hotfix=false", "main matched no Hotfix group, so it isn't looked at");
         detected.Output.Should().Contain("baseVersion=1.0.0").And.Contain("hotfix=true", "1.0.10 is on a history main isn't on, and --hotfix auto looks although main isn't a hotfix branch");
         detected.Error.Should().Contain("--hotfix auto: looking for a hotfix of the release base although not on a hotfix branch");
         minorRefused.Code.Should().Be(1);
-        minorRefused.Error.Should().Contain("HotfixNotAllowed (409)").And.Contain("vnr prepare --hotfix false");
+        minorRefused.Error.Should().Contain("vnr: HotfixNotAllowed: ").And.Contain("vnr prepare --hotfix false");
         invalid.Code.Should().Be(1);
         invalid.Error.Should().Contain("--hotfix 'maybe' must be auto, true or false.");
         ordinary.Code.Should().Be(0, ordinary.Error);
         ordinary.Output.Should().Contain("hotfix=false");
         ordinary.Error.Should().Contain("--hotfix false: an ordinary build from 1.0.0").And.NotContain("Hotfix of");
-        patchRefused.Error.Should().Contain("OutOfOrder (409)", "an ordinary patch of 1.0.0 would land behind 1.0.10");
+        patchRefused.Error.Should().Contain("vnr: OutOfOrder: ", "an ordinary patch of 1.0.0 would land behind 1.0.10");
         newLineVersion.Code.Should().Be(0, newLineVersion.Error);
         Read(newLineVersion.Output).Version.Should().Be("1.1.0");
         forced.Output.Should().Contain("baseVersion=1.1.0").And.Contain("hotfix=true");
@@ -287,12 +366,12 @@ public sealed class VnrLeaseTests
     }
 
     [Test]
-    [RequiresPostgres]
+    [RequiresDatabase]
     public async Task Main_after_a_squash_merged_branch_release_is_an_ordinary_build_and_out_of_order_instead_of_a_hotfix()
     {
         var first = await this.CommitAsync("first");
         await this.ReleaseAsync("2801", null);
-        await this.Server.SendAsync(HttpMethod.Patch, "/v1/packages/nuget/Acme.Tool", new JsonObject { ["patchStep"] = 10 }, this.admin);
+        this.SetPatchStep(10);
         await this.GitAsync("checkout", "-q", "-b", "feature", first);
         await this.CommitAsync("a feature");
         var branch = await this.ReleaseAsync("2802", null);
@@ -300,25 +379,25 @@ public sealed class VnrLeaseTests
         await this.CommitAsync("a feature (squashed)");
 
         var main = await this.VnrAsync("2803", PrepareWithHotfix());
-        var refused = await this.VnrAsync("2803", Conclude(Read(main.Output).Lease, null));
-        var versions = await this.Server.SendAsync(HttpMethod.Get, "/v1/packages/nuget/Acme.Tool/versions?stable=true", null, this.admin);
+        var refused = await this.VnrAsync("2803", ConcludeAfter(main, null));
+        var markers = await this.MarkersAsync();
 
         branch.Version.Should().Be("1.0.10", "the branch released an ordinary patch, tagged on the branch");
         main.Code.Should().Be(0, main.Error);
         main.Output.Should().Contain("baseVersion=1.0.0").And.Contain("hotfix=false");
         main.Error.Should().Contain("Not a hotfix branch (stage production matched no Hotfix group), so not a hotfix.").And.NotContain("Hotfix of");
         refused.Code.Should().Be(1);
-        refused.Error.Should().Contain("OutOfOrder (409)", "with step 10 main isn't silently a hotfix of 1.0.0 (1.0.1)");
-        versions.Body.GetProperty("items").EnumerateArray().Select(x => x.GetProperty("version").GetString()).Should().Equal("1.0.10", "1.0.0");
+        refused.Error.Should().Contain("vnr: OutOfOrder: ", "with step 10 main isn't silently a hotfix of 1.0.0 (1.0.1)");
+        markers.Should().Equal("refs/versioneer/pending/v.1.0.0", "refs/versioneer/pending/v.1.0.10");
     }
 
     [Test]
-    [RequiresPostgres]
+    [RequiresDatabase]
     public async Task A_prerelease_on_a_hotfix_branch_previews_the_next_patch_of_its_base_without_a_lease()
     {
         var first = await this.CommitAsync("first");
         await this.ReleaseAsync("2901", null);
-        await this.Server.SendAsync(HttpMethod.Patch, "/v1/packages/nuget/Acme.Tool", new JsonObject { ["patchStep"] = 10 }, this.admin);
+        this.SetPatchStep(10);
         await this.CommitAsync("a feature");
         await this.ReleaseAsync("2902", "patch");
         await this.GitAsync("checkout", "-q", "-b", "hotfix/crash", first);
@@ -329,25 +408,25 @@ public sealed class VnrLeaseTests
         var again = await this.VnrAsync("2903", Conclude(Leases.None, null, "development-hotfix.json"));
         var ordinary = await this.VnrAsync("2904", [.. Conclude(Leases.None, null, "development-hotfix.json"), "--hotfix", "false"]);
         var offBranch = await this.VnrAsync("2905", Conclude(Leases.None, null, "development.json"));
-        var stable = await this.Server.SendAsync(HttpMethod.Get, "/v1/packages/nuget/Acme.Tool/versions?stable=true", null, this.admin);
+        var markers = await this.MarkersAsync();
 
         prepared.Code.Should().Be(0, prepared.Error);
         prepared.Output.Should().Contain("lease=none").And.Contain("baseVersion=1.0.0").And.Contain("hotfix=true");
         preview.Code.Should().Be(0, preview.Error);
         Read(preview.Output).Version.Should().MatchRegex(@"^1\.0\.1-u\d{8}-\d{6}-dev$", "a hotfix branch off 1.0.0 previews 1.0.1, not main's next ordinary 1.0.20");
         preview.Output.Should().Contain("hotfix=true");
-        preview.Error.Should().Contain("Hotfix of 1.0.0: 1.0.10").And.Contain("a hotfix of the release base");
+        preview.Error.Should().Contain("Hotfix of 1.0.0: 1.0.10").And.Contain("a hotfix preview of the release base");
         again.Code.Should().Be(0, again.Error);
         Read(again.Output).Version.Should().StartWith("1.0.1-", "a re-run gets the same prerelease number back");
         ordinary.Code.Should().Be(0, ordinary.Error);
         Read(ordinary.Output).Version.Should().MatchRegex(@"^1\.0\.20-u\d{8}-\d{6}-dev$", "--hotfix false previews main's next ordinary patch");
         offBranch.Code.Should().Be(0, offBranch.Error);
         Read(offBranch.Output).Version.Should().StartWith("1.0.20-", "without a Hotfix match the prerelease is ordinary");
-        stable.Body.GetProperty("items").EnumerateArray().Select(x => x.GetProperty("version").GetString()).Should().Equal("1.0.10", "1.0.0");
+        markers.Should().Equal(["refs/versioneer/pending/v.1.0.0", "refs/versioneer/pending/v.1.0.10"], "prereleases reserve nothing");
     }
 
     [Test]
-    [RequiresPostgres]
+    [RequiresDatabase]
     public async Task A_prerelease_needs_no_lease_and_a_failed_job_only_releases_its_lease()
     {
         await this.CommitAsync("first");
@@ -359,23 +438,23 @@ public sealed class VnrLeaseTests
         var state = await this.Server.SendAsync(HttpMethod.Get, $"/v1/packages/nuget/Acme.Tool/leases/{lease}", null, this.admin);
         var empty = await this.VnrAsync("2303", Conclude(string.Empty, "minor"));
         var stableWithoutLease = await this.VnrAsync("2303", Conclude(Leases.None, "minor"));
-        var versions = await this.Server.SendAsync(HttpMethod.Get, "/v1/packages/nuget/Acme.Tool/versions", null, this.admin);
+        var markers = await this.MarkersAsync();
 
         prepared.Code.Should().Be(0, prepared.Error);
-        Read(prepared.Output).Should().Be(new Outputs("none", string.Empty, string.Empty, null));
+        Read(prepared.Output).Should().Be(new Outputs("none", string.Empty, string.Empty, null, null));
         prerelease.Code.Should().Be(0, prerelease.Error);
         Read(prerelease.Output).Version.Should().MatchRegex(@"^1\.0\.0-u\d{8}-\d{6}-dev$");
         failed.Should().Match<(int Code, string Output, string Error)>(x => x.Code == 0 && x.Output == string.Empty);
-        failed.Error.Should().Contain("The job failed: no version is allocated and the lease is released.");
+        failed.Error.Should().Contain("The job failed: no version is reserved and the lease is released.");
         state.Body.GetProperty("endReason").GetString().Should().Be("released");
         empty.Code.Should().Be(1);
         stableWithoutLease.Code.Should().Be(1);
-        stableWithoutLease.Error.Should().Contain("which are allocated under the lease vnr prepare takes");
-        versions.Body.GetProperty("items").GetArrayLength().Should().Be(0, "nothing stable was allocated");
+        stableWithoutLease.Error.Should().Contain("which are reserved under the lease vnr prepare takes");
+        markers.Should().BeEmpty("nothing stable was reserved");
     }
 
     [Test]
-    [RequiresPostgres]
+    [RequiresDatabase]
     public async Task Cancelling_a_waiting_prepare_releases_its_place_in_line_and_a_shallow_clone_takes_no_lease()
     {
         await this.CommitAsync("first");
@@ -398,11 +477,11 @@ public sealed class VnrLeaseTests
         errors.ToString().Should().Contain("vnr: cancelled.");
         state.Body.GetProperty("state").GetString().Should().Be("ended");
         state.Body.GetProperty("endReason").GetString().Should().Be("released");
-        shallow.Should().Be((1, string.Empty, $"vnr: {ReleaseBase.ShallowMessage}{Environment.NewLine}"));
+        shallow.Should().Be((1, string.Empty, $"Stage: production, from the stage file and versioneer.yml.{Environment.NewLine}vnr: {ReleaseBase.ShallowMessage}{Environment.NewLine}"), "the stage is all vnr prepare finds before it refuses the clone");
     }
 
     [Test]
-    [RequiresPostgres]
+    [RequiresDatabase]
     public async Task The_keeper_stops_when_the_hold_time_passed_or_the_lease_is_unknown()
     {
         await this.CommitAsync("first");
@@ -417,8 +496,26 @@ public sealed class VnrLeaseTests
 
     private static Outputs Read(string output)
     {
-        var values = output.Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries).Select(x => x.Split('=', 2)).ToDictionary(x => x[0], x => x[1]);
-        return new Outputs(values.GetValueOrDefault("lease"), values.GetValueOrDefault("baseVersion"), values.GetValueOrDefault("baseCommit"), values.GetValueOrDefault("version"));
+        var values = Values(output);
+        return new Outputs(values.GetValueOrDefault("lease"), values.GetValueOrDefault("baseVersion"), values.GetValueOrDefault("baseCommit"), values.GetValueOrDefault("version"), values.GetValueOrDefault("hotfix"));
+    }
+
+    private static Dictionary<string, string> Values(string output) =>
+        output.Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries).Select(x => x.Split('=', 2)).ToDictionary(x => x[0], x => x[1]);
+
+    private static void DeleteDirectory(string? path)
+    {
+        if (path == null)
+        {
+            return;
+        }
+
+        foreach (var file in System.IO.Directory.EnumerateFiles(path, "*", SearchOption.AllDirectories))
+        {
+            File.SetAttributes(file, FileAttributes.Normal);
+        }
+
+        System.IO.Directory.Delete(path, true);
     }
 
     private static async Task WaitForAsync(Func<bool> condition)
@@ -440,6 +537,13 @@ public sealed class VnrLeaseTests
     private static string[] Conclude(string? lease, string? bump, string stageFile = "production.json") =>
         ["conclude", "--stage-file", stageFile, "--lease", lease ?? string.Empty, "--bump", bump ?? string.Empty, "--job-status", "success", "-o", "version={FullVersion}{NL}"];
 
+    /// <summary>The conclude step after a prepare step, with its lease and its <c>{Hotfix}</c> as the pipeline passes them.</summary>
+    private static string[] ConcludeAfter((int Code, string Output, string Error) prepared, string? bump, string stageFile = "production.json")
+    {
+        var outputs = Read(prepared.Output);
+        return [.. Conclude(outputs.Lease, bump, stageFile), "--hotfix", outputs.Hotfix ?? string.Empty];
+    }
+
     /// <summary>Runs the pipeline's prepare and conclude steps of one stable build.</summary>
     private async Task<(Outputs Prepared, string? Version)> ReleaseAsync(string runId, string? bump)
     {
@@ -451,6 +555,18 @@ public sealed class VnrLeaseTests
         return (outputs, Read(concluded.Output).Version);
     }
 
+    /// <summary>Sets the patch step in versioneer.yml, which vnr numbers with.</summary>
+    private void SetPatchStep(int step) =>
+        File.AppendAllText(Path.Combine(this.Directory, "versioneer.yml"), $"patchStep: {step}\n");
+
+    /// <summary>Lists the pending markers on the bare remote, in version order.</summary>
+    private async Task<IReadOnlyList<string>> MarkersAsync()
+    {
+        var (exitCode, output, error) = await this.RunGitAsync(this.Remote, "for-each-ref", "--sort=version:refname", "--format=%(refname)", "refs/versioneer/pending/");
+        exitCode.Should().Be(0, error);
+        return output.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+    }
+
     private async Task<string> CommitAsync(string message)
     {
         await this.GitAsync("commit", "-q", "--allow-empty", "-m", message);
@@ -459,12 +575,31 @@ public sealed class VnrLeaseTests
 
     private async Task<string> GitAsync(params string[] arguments)
     {
-        var (exitCode, output, error) = await Git.RunAsync(
-            this.Directory,
-            CancellationToken.None,
-            ["-c", "user.name=vnr", "-c", "user.email=vnr@example.com", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", .. arguments]);
+        var (exitCode, output, error) = await this.RunGitAsync(this.Directory, arguments);
         exitCode.Should().Be(0, error);
         return output.Trim();
+    }
+
+    /// <summary>
+    /// Runs the test's own git commands away from the machine's git configuration: no system or
+    /// global configuration (hooks paths, default branch, signing, aliases), and an identity of its own.
+    /// </summary>
+    private Task<(int ExitCode, string Output, string Error)> RunGitAsync(string workingDirectory, params string[] arguments)
+    {
+        var environment = new Dictionary<string, string>(this.gitEnvironment!, StringComparer.Ordinal)
+        {
+            ["GIT_TERMINAL_PROMPT"] = "0",
+            ["GIT_AUTHOR_NAME"] = "vnr",
+            ["GIT_AUTHOR_EMAIL"] = "vnr@example.com",
+            ["GIT_COMMITTER_NAME"] = "vnr",
+            ["GIT_COMMITTER_EMAIL"] = "vnr@example.com",
+        };
+        return Processes.RunAsync(
+            "git",
+            workingDirectory,
+            environment,
+            CancellationToken.None,
+            ["-c", "user.name=vnr", "-c", "user.email=vnr@example.com", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", .. arguments]);
     }
 
     /// <summary>
@@ -479,6 +614,9 @@ public sealed class VnrLeaseTests
             ["GITHUB_ACTIONS"] = "true",
             ["GITHUB_REF"] = "refs/heads/main",
             ["GITHUB_RUN_ID"] = runId,
+            ["GITHUB_RUN_ATTEMPT"] = "1",
+            ["GITHUB_SERVER_URL"] = "https://github.com",
+            ["GITHUB_REPOSITORY"] = "acme/Acme.Tool",
             ["RUNNER_TEMP"] = this.Directory,
             ["VERSIONEER_ID_TOKEN"] = this.Issuer.GitHubToken(this.Server.Audience, runId: runId),
         };
@@ -518,6 +656,11 @@ public sealed class VnrLeaseTests
                 this.keeperStarts.Add(start);
                 this.keepers.Add(this.KeepAsync(environment, start));
             },
+            ReleaseStores = settings =>
+            {
+                var history = new GitRepositoryHistory(settings.Directory);
+                return (history, new GitReleaseStore(settings.Directory, settings.Naming, history, new TaggerIdentity(environment, () => DateTime.UtcNow), this.gitEnvironment));
+            },
         };
         var code = await Program.RunAsync(args, context, cancellation?.Token ?? CancellationToken.None);
         return (code, output.ToString(), error.ToString());
@@ -541,5 +684,5 @@ public sealed class VnrLeaseTests
     }
 
     /// <summary>The outputs of the prepare and conclude steps.</summary>
-    private sealed record Outputs(string? Lease, string? BaseVersion, string? BaseCommit, string? Version);
+    private sealed record Outputs(string? Lease, string? BaseVersion, string? BaseCommit, string? Version, string? Hotfix);
 }

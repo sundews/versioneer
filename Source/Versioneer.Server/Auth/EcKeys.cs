@@ -16,7 +16,7 @@ using System.Text;
 using Microsoft.IdentityModel.Tokens;
 
 /// <summary>
-/// ECDSA P-256 keys (plan §7.2): parses public keys in the formats deploy keys accept, and computes the RFC 7638
+/// ECDSA P-256 keys (plan §7.2): parses the admin's public key, and computes the RFC 7638
 /// thumbprint used as a key ID.
 /// </summary>
 internal static class EcKeys
@@ -25,7 +25,7 @@ internal static class EcKeys
     private const string OpenSshKeyType = "ecdsa-sha2-nistp256";
 
     /// <summary>
-    /// Parses a P-256 public key: PEM (<c>-----BEGIN PUBLIC KEY-----</c>, from <c>vnr deploy-key generate</c> or
+    /// Parses a P-256 public key: PEM (<c>-----BEGIN PUBLIC KEY-----</c>, from <c>vnr key generate</c> or
     /// <c>openssl</c>), an OpenSSH line (<c>ecdsa-sha2-nistp256 AAAA… comment</c>, from <c>ssh-keygen -t ecdsa</c>), or
     /// a base64 SubjectPublicKeyInfo.
     /// </summary>
@@ -94,8 +94,8 @@ internal static class EcKeys
         var ecdsa = ECDsa.Create();
         ecdsa.ImportSubjectPublicKeyInfo(Convert.FromBase64String(subjectPublicKeyInfo), out _);
 
-        // IdentityModel caches signature providers process-wide by key ID by default. Keys made per request would fill
-        // that cache, and a cached provider could outlive its key, so these keys don't use it.
+        // IdentityModel caches signature providers process-wide by key ID by default. A cached
+        // provider could outlive its key, so these keys don't use it.
         return new ECDsaSecurityKey(ecdsa) { KeyId = keyId, CryptoProviderFactory = new CryptoProviderFactory { CacheSignatureProviders = false } };
     }
 

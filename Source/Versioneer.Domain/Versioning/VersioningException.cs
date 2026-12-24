@@ -9,7 +9,7 @@ namespace Versioneer.Domain.Versioning;
 
 using System;
 
-/// <summary>A version request that can't be served. Mapped to an RFC 9457 problem by the server.</summary>
+/// <summary>A build that can't be numbered, or a lease request that can't be served. Mapped to an RFC 9457 problem by the server.</summary>
 public sealed class VersioningException : Exception
 {
     /// <summary>Initializes a new instance of the <see cref="VersioningException"/> class.</summary>
@@ -45,7 +45,4 @@ public sealed class VersioningException : Exception
 
     /// <summary>Gets the error.</summary>
     public VersioningError Error { get; }
-
-    /// <summary>Gets how long the client should wait before it tries again, for <see cref="VersioningError.LeaseHeld"/>; otherwise <c>null</c>.</summary>
-    public TimeSpan? RetryAfter { get; init; }
 }

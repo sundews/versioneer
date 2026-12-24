@@ -7,6 +7,7 @@
 
 namespace Versioneer.Server;
 
+using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -26,6 +27,11 @@ public static class Program
             return await HealthCheck.RunAsync(args.Length > 1 ? args[1] : null, System.Console.Error, CancellationToken.None).ConfigureAwait(false);
         }
 
+        // Whatever the machine's language is; only the database driver needs the others.
+        CultureInfo.DefaultThreadCurrentCulture = CultureInfo.InvariantCulture;
+        CultureInfo.DefaultThreadCurrentUICulture = CultureInfo.InvariantCulture;
+        CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
+        CultureInfo.CurrentUICulture = CultureInfo.InvariantCulture;
         var app = ServerApp.Build(args);
         await ServerApp.InitializeAsync(app, CancellationToken.None).ConfigureAwait(false);
         await app.RunAsync().ConfigureAwait(false);

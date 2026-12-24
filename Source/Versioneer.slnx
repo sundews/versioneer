@@ -21,8 +21,6 @@
   <Project Path="Versioneer.Development.Testing/Versioneer.Development.Testing.csproj" />
   <Project Path="Versioneer.Domain.Development.Tests/Versioneer.Domain.Development.Tests.csproj" />
   <Project Path="Versioneer.Domain/Versioneer.Domain.csproj" />
-  <Project Path="Versioneer.Feeds.Development.Tests/Versioneer.Feeds.Development.Tests.csproj" />
-  <Project Path="Versioneer.Feeds/Versioneer.Feeds.csproj" />
   <Project Path="Versioneer.Infrastructure.Development.Tests/Versioneer.Infrastructure.Development.Tests.csproj" />
   <Project Path="Versioneer.Infrastructure/Versioneer.Infrastructure.csproj" />
   <Project Path="Versioneer.Server.Development.Tests/Versioneer.Server.Development.Tests.csproj" />

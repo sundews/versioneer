@@ -17,9 +17,9 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.Logging;
 using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Tokens;
-using Versioneer.Domain.Allocation;
 using Versioneer.Domain.Names;
 using Versioneer.Domain.Trust;
+using Versioneer.Domain.Versioning;
 using Versioneer.Infrastructure.Accounts;
 
 /// <summary>
@@ -131,6 +131,12 @@ internal sealed partial class TrustedPublishing
             return (null, pinError);
         }
 
+        // Before the token counts as used: a path or ID that can't be pinned.
+        if (Pinnable(identity).Any(x => x.Path.Length > AccountStore.MaxRepositoryLength || x.Id?.Length > AccountStore.MaxPinnedIdLength))
+        {
+            return (null, $"The token's repository or owner has more than {AccountStore.MaxRepositoryLength} characters, or an ID more than {AccountStore.MaxPinnedIdLength}.");
+        }
+
         // RFC 8693 tokens are accepted once, like client assertions; a token without an ID is identified by its hash.
         var jti = validated.Id;
         if (string.IsNullOrEmpty(jti))
@@ -168,7 +174,7 @@ internal sealed partial class TrustedPublishing
         var accountIds = accepted.Select(x => x.AccountId).Distinct().ToList();
         var runIdentity = identity.RunId == null ? null : $"oidc:{issuer.Name}:{identity.RepositoryId ?? identity.Repository.ToLowerInvariant()}/{identity.RunId}";
 
-        // The commit the job runs on, which the server records with its versions (ADR 0021); a malformed claim is ignored.
+        // The commit the job runs on, which the server records with its leases (ADR 0022); a malformed claim is ignored.
         var commit = CommitSha.TryNormalize(identity.Commit, out var sha) ? sha : null;
         return (new Caller(subject, accountIds.Count == 1 ? accountIds[0] : null, false, [.. grants.Values], runIdentity, commit), null);
     }

@@ -10,11 +10,10 @@ namespace Versioneer.Client.Commands;
 using System;
 using System.Threading;
 using System.Threading.Tasks;
-using Versioneer.Client.Api;
-using Versioneer.Client.Runs;
+using Versioneer.Client.ReleaseStore;
 using Versioneer.Domain.Versioning;
 
-/// <summary>The <c>--hotfix</c> option of <c>vnr prepare</c>, <c>vnr next</c> and <c>vnr conclude</c> (ADR 0023).</summary>
+/// <summary>The <c>--hotfix</c> option of <c>vnr prepare</c> and <c>vnr conclude</c> (ADR 0023).</summary>
 internal enum HotfixOption
 {
     /// <summary>Blank: as the stage says, so a hotfix is looked for on the stage's hotfix branches only.</summary>
@@ -33,19 +32,16 @@ internal enum HotfixOption
 /// <summary>
 /// The per-stage hotfix rule (ADR 0023): a build looks for a hotfix of its release base only on a hotfix branch, the
 /// branches the <c>Hotfix</c> group of the stage's pattern matches, so main can't be taken for a hotfix; <c>--hotfix</c>
-/// overrides that. On a prerelease stage, <c>vnr prepare</c>, <c>vnr next</c> and <c>vnr conclude</c> look without a
+/// overrides that. On a prerelease stage, <c>vnr prepare</c> and <c>vnr conclude</c> look without a
 /// lease, so the prerelease previews the hotfix the stable build would be.
 /// </summary>
 internal static class Hotfixes
 {
-    /// <summary>The problem code of a package the server doesn't know.</summary>
-    private const string PackageNotFound = "PackageNotFound";
-
     /// <summary>Parses <c>--hotfix</c>: blank follows the stage, <c>auto</c> looks, <c>true</c> and <c>false</c> decide.</summary>
     /// <param name="value">The value, or <c>null</c>.</param>
     /// <returns>The option.</returns>
     /// <exception cref="FormatException">It is another value.</exception>
-    public static HotfixOption Parse(string? value) => NextCommand.OptionValue(value)?.ToLowerInvariant() switch
+    public static HotfixOption Parse(string? value) => Builds.OptionValue(value)?.ToLowerInvariant() switch
     {
         null => HotfixOption.Stage,
         "auto" => HotfixOption.Auto,
@@ -91,31 +87,39 @@ internal static class Hotfixes
 
     /// <summary>
     /// Decides the hotfix of a prerelease, which takes no lease (ADR 0023): when the stage's rule or <c>--hotfix</c>
-    /// asks for it and the package's patch step as it counts is above 1, finds the release base on the history of the
-    /// commit and looks for a hotfix of it, as <c>vnr prepare</c> does for a stable build. Otherwise asks the server
-    /// nothing. <c>--hotfix true</c> needs a release base and a step above 1.
+    /// asks for it and the patch step as it counts (from <c>versioneer.yml</c>) is above 1, loads the release catalog,
+    /// finds the release base on the history of the commit and looks for a hotfix of it, as <c>vnr prepare</c> does for a
+    /// stable build. Otherwise reads nothing. <c>--hotfix true</c> needs a release base and a step above 1. A hotfix
+    /// branch still needs the full history, also in a shallow clone.
     /// </summary>
     /// <param name="session">The session.</param>
-    /// <param name="package">The package, or <c>null</c> for the configured one; only resolved when it is needed.</param>
+    /// <param name="package">The package, for messages.</param>
+    /// <param name="history">The repository's history.</param>
+    /// <param name="tagPattern">The tag pattern, for the log.</param>
+    /// <param name="load">Loads the release catalog; only called when it is needed.</param>
     /// <param name="commit">Gets the commit that is built, and where it came from; only called when it is needed.</param>
     /// <param name="option">The <c>--hotfix</c> option.</param>
     /// <param name="hotfixBranch">Whether the build is on a hotfix branch of its stage.</param>
     /// <param name="stage">The stage's name, for the log.</param>
-    /// <param name="tagPattern">The release tags' glob for the fallback, or <c>null</c> for the default.</param>
+    /// <param name="patchStep">The patch step as it counts.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
     /// <returns>The release base, whose <see cref="ReleaseBase.Found.Hotfix"/> tells whether the build is a hotfix of it; <c>null</c> when it wasn't looked for.</returns>
     /// <exception cref="FormatException">The clone can't show the release base, or <c>--hotfix true</c> can't be a hotfix.</exception>
     public static async Task<ReleaseBase.Found?> PrereleaseAsync(
         Session session,
-        string? package,
+        string package,
+        IRepositoryHistory history,
+        string tagPattern,
+        Func<CancellationToken, Task<LoadedReleases>> load,
         Func<CancellationToken, Task<(string? Commit, string Source)>> commit,
         HotfixOption option,
         bool hotfixBranch,
         string stage,
-        string? tagPattern,
+        int patchStep,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(session);
+        ArgumentNullException.ThrowIfNull(load);
         ArgumentNullException.ThrowIfNull(commit);
         var decided = Decide(option, hotfixBranch, stage, session);
         if (decided == false)
@@ -128,13 +132,11 @@ internal static class Hotfixes
             return null;
         }
 
-        package = session.Package(package);
-        var step = await PatchStepAsync(session.RequireClient, package, cancellationToken).ConfigureAwait(false);
-        if (step <= PatchSteps.Default)
+        if (patchStep <= PatchSteps.Default)
         {
             if (decided == true)
             {
-                throw new FormatException($"--hotfix true, but {package} counts its patches in steps of 1, which leaves no room for a hotfix (HotfixNotAllowed). Leave --hotfix blank, or set the package's patch step to 10 or 100.");
+                throw new FormatException($"--hotfix true, but {package} counts its patches in steps of 1, which leaves no room for a hotfix (HotfixNotAllowed). Leave --hotfix blank, or set patchStep in versioneer.yml to 10 or 100.");
             }
 
             session.Log($"{package} counts its patches in steps of 1, which leaves no room for hotfixes: an ordinary prerelease.");
@@ -142,14 +144,15 @@ internal static class Hotfixes
         }
 
         var directory = session.Context.WorkingDirectory;
-        await ReleaseBase.RequireHistoryAsync(directory, cancellationToken).ConfigureAwait(false);
+        await ReleaseBase.RequireHistoryAsync(history, directory, cancellationToken).ConfigureAwait(false);
         var (built, source) = await commit(cancellationToken).ConfigureAwait(false);
-        if (built == null || await Git.ResolveCommitAsync(directory, built, cancellationToken).ConfigureAwait(false) == null)
+        if (built == null || await history.ResolveRevisionAsync(built, cancellationToken).ConfigureAwait(false) == null)
         {
             throw new FormatException($"The commit{(built == null ? string.Empty : $" {built}")} ({source}) isn't in this repository, so its release base can't be found.");
         }
 
-        var found = await ReleaseBase.FindAsync(session, package, built, tagPattern, decided == true ? PatchSteps.Default : step, true, cancellationToken).ConfigureAwait(false);
+        var loaded = await load(cancellationToken).ConfigureAwait(false);
+        var found = await ReleaseBase.FromCatalogAsync(session, history, loaded.Catalog, loaded.Base, tagPattern, built, decided == true ? PatchSteps.Default : patchStep, true, cancellationToken).ConfigureAwait(false);
         if (decided == true)
         {
             if (found.Version == null)
@@ -162,27 +165,5 @@ internal static class Hotfixes
         }
 
         return found;
-    }
-
-    /// <summary>
-    /// Reads the package's patch step as it counts (ADR 0023), without a lease: the stored step for <c>three-part</c>
-    /// (and a package without a scheme), 1 for the other schemes and for a package the server doesn't know.
-    /// </summary>
-    /// <param name="client">The client.</param>
-    /// <param name="package">The package.</param>
-    /// <param name="cancellationToken">The cancellation token.</param>
-    /// <returns>The step.</returns>
-    internal static async Task<int> PatchStepAsync(VersioneerClient client, string package, CancellationToken cancellationToken)
-    {
-        ArgumentNullException.ThrowIfNull(client);
-        try
-        {
-            var settings = await client.GetPackageAsync(package, cancellationToken).ConfigureAwait(false);
-            return settings.Scheme is null or VersioningScheme.ThreePartName ? settings.PatchStep : PatchSteps.Default;
-        }
-        catch (VersioneerApiException exception) when (exception.Code == PackageNotFound)
-        {
-            return PatchSteps.Default;
-        }
     }
 }

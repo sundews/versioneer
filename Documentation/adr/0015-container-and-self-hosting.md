@@ -1,6 +1,6 @@
 # 0015. The container image and self-hosting, as built in Phase 6
 
-Status: Accepted, 2026-11-30. Plan §12, §12.1. Extends ADR 0006, ADR 0007 and ADR 0008.
+Status: Accepted, 2026-11-30; the runtime image is `chiseled-extra` since ADR 0026. Plan §12, §12.1. Extends ADR 0006, ADR 0007 and ADR 0008.
 
 ## Context
 

@@ -13,12 +13,9 @@ using System.Threading.Tasks;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
-using Versioneer.Domain.Allocation;
 using Versioneer.Domain.Leases;
 using Versioneer.Domain.Versioning;
-using Versioneer.Feeds;
 using Versioneer.Server.Auth;
-using Versioneer.Server.Feeds;
 
 /// <summary>The <c>/v1/packages/{ecosystem}/{name}/leases</c> endpoints (ADR 0022).</summary>
 internal static class LeaseEndpoints
@@ -38,11 +35,6 @@ internal static class LeaseEndpoints
             .WithSummary("Gets a lease and its place in line; polling keeps a waiting entry in line and a held lease alive.")
             .Produces<LeaseResponse>()
             .ProducesProblem(StatusCodes.Status404NotFound);
-        leases.MapPut("/{id:guid}/base", SetBaseAsync)
-            .WithSummary("Stores the release base on the held lease: the highest stable version on the build's history and its commit, and whether the build is a hotfix of it.")
-            .Produces<LeaseResponse>()
-            .ProducesProblem(StatusCodes.Status409Conflict)
-            .ProducesProblem(StatusCodes.Status410Gone);
         leases.MapPost("/{id:guid}/renew", RenewAsync)
             .WithSummary("Renews a live lease; 410 LeaseEnded once it has ended or lapsed.")
             .Produces<LeaseResponse>()
@@ -66,16 +58,27 @@ internal static class LeaseEndpoints
             lease.Fence,
             lease.ExpiresAt,
             lease.HoldUntil,
-            lease.EndReason?.ToString().ToLowerInvariant(),
-            lease.BaseSet,
-            lease.BaseVersion,
-            lease.BaseCommit,
-            lease.AllocationId,
-            lease.Hotfix,
-            view.PatchStep);
+            lease.EndReason?.ToString().ToLowerInvariant());
     }
 
     private static LeaseHolder Holder(Caller caller) => new(caller.Subject, caller.WorkloadRepository, caller.RunIdentity, caller.IsAdmin);
+
+    /// <summary>
+    /// The commit of a request (ADR 0021, ADR 0022): the body's, which must match the OIDC token's <c>sha</c> when the
+    /// token has one (<c>CommitMismatch</c> otherwise); without one, the token's.
+    /// </summary>
+    private static string? Commit(Caller caller, string? fromBody)
+    {
+        var commit = CommitSha.Normalize(fromBody);
+        if (commit != null && caller.Commit != null && !string.Equals(commit, caller.Commit, StringComparison.Ordinal))
+        {
+            throw new VersioningException(
+                VersioningError.CommitMismatch,
+                $"The commit {commit} isn't the commit {caller.Commit} of the CI's OIDC token: build and version the commit the job checked out, or leave out the commit.");
+        }
+
+        return commit ?? caller.Commit;
+    }
 
     private static async Task<IResult> TakeAsync(
         string ecosystem,
@@ -83,8 +86,6 @@ internal static class LeaseEndpoints
         LeaseBody body,
         HttpContext http,
         LeaseService leases,
-        NextVersionService versions,
-        FeedWatcher watcher,
         CancellationToken cancellationToken)
     {
         var caller = Caller.Of(http);
@@ -97,21 +98,20 @@ internal static class LeaseEndpoints
         {
             throw new VersioningException(
                 VersioningError.LeaseRequiresWorkload,
-                "Only a CI job's workload identity (OIDC, trusted publishing) takes a package's lease; deploy keys and API keys version without one.");
+                "Only a CI job's workload identity (OIDC, trusted publishing) takes a package's lease.");
         }
 
-        if (!caller.CanVersion(ecosystem, name, true))
+        if (!caller.CanLease(ecosystem, name))
         {
             return Problems.Forbidden($"The token doesn't allow stable versions of {ecosystem}/{name}.");
         }
 
-        var commit = VersionEndpoints.Commit(caller, body.Commit);
+        var commit = Commit(caller, body.Commit);
 
-        // The token's run identifies the holder, as it does the allocation (plan §3.4). A token without a run (Entra, a
-        // generic issuer without a runId claim) holds the lease by its subject alone: every later request (poll, base,
-        // renew, release, the allocation) only has the token to go by, so the body's run ID can't stand in for it.
+        // The token's run identifies the holder (plan §3.4). A token without a run (Entra, a generic issuer without a
+        // runId claim) holds the lease by its subject alone: every later request (poll, renew, release) only has the
+        // token to go by, so the body's run ID can't stand in for it.
         var holder = Holder(caller);
-        await VersionEndpoints.ImportOnCreationAsync(ecosystem, name, caller, versions, watcher, cancellationToken).ConfigureAwait(false);
         var view = await leases.TakeAsync(
             new TakeLeaseRequest(ecosystem, name, holder, body.Stage, commit, body.RunAttempt, body.HoldSeconds, caller.AccountId),
             cancellationToken).ConfigureAwait(false);
@@ -123,14 +123,6 @@ internal static class LeaseEndpoints
         var caller = Caller.Of(http);
         return caller.IsAuthenticated
             ? TypedResults.Ok(ToResponse(await leases.PollAsync(ecosystem, name, id, Holder(caller), cancellationToken).ConfigureAwait(false)))
-            : Problems.Unauthorized();
-    }
-
-    private static async Task<IResult> SetBaseAsync(string ecosystem, string name, Guid id, LeaseBaseBody body, HttpContext http, LeaseService leases, CancellationToken cancellationToken)
-    {
-        var caller = Caller.Of(http);
-        return caller.IsAuthenticated
-            ? TypedResults.Ok(ToResponse(await leases.SetBaseAsync(ecosystem, name, id, Holder(caller), body.BaseVersion, body.BaseCommit, body.Hotfix ?? false, cancellationToken).ConfigureAwait(false)))
             : Problems.Unauthorized();
     }
 

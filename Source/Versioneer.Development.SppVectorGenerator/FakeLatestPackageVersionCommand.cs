@@ -27,4 +27,12 @@ internal sealed class FakeLatestPackageVersionCommand(IReadOnlyList<NuGetVersion
                 && (x.Patch == nuGetVersion.Patch || !includePatchInMatch)
                 && (!x.IsPrerelease || (allowPrerelease && x.IsPrerelease))));
     }
+
+    public Task<IReadOnlyList<NuGetVersion>> GetMajorMinorVersions(string packageId, IReadOnlyList<PackageSource> sources, NuGetVersion nuGetVersion, bool allowPrerelease)
+    {
+        return Task.FromResult<IReadOnlyList<NuGetVersion>>(knownVersions
+            .Where(x => x.Major == nuGetVersion.Major && x.Minor == nuGetVersion.Minor && (!x.IsPrerelease || allowPrerelease))
+            .OrderByDescending(x => x)
+            .ToList());
+    }
 }

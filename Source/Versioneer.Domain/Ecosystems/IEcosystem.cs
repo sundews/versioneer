@@ -10,7 +10,7 @@ namespace Versioneer.Domain.Ecosystems;
 using System.Diagnostics.CodeAnalysis;
 using Versioneer.Domain.Versioning;
 
-/// <summary>A package ecosystem (plan §5.2): its name rules and version rules. Feed watchers and manifest writers come later.</summary>
+/// <summary>A package ecosystem (plan §5.2): its name rules and version rules.</summary>
 public interface IEcosystem
 {
     /// <summary>Gets the ecosystem's name, the first part of a package ID (<c>nuget/Sundew.Base</c>).</summary>
@@ -22,7 +22,7 @@ public interface IEcosystem
     /// <returns><c>true</c> if the name is valid.</returns>
     bool TryNormalizeName(string name, [NotNullWhen(true)] out string? normalizedName);
 
-    /// <summary>Gets a value indicating whether the ecosystem supports the scheme (ADR 0010), checked when the scheme is set.</summary>
+    /// <summary>Gets a value indicating whether the ecosystem supports the scheme (ADR 0010), checked when a scheme is read (<see cref="VersioningScheme.ParseFor"/>).</summary>
     /// <param name="scheme">The scheme.</param>
     /// <returns><c>true</c> if supported.</returns>
     bool SupportsScheme(VersioningScheme scheme);

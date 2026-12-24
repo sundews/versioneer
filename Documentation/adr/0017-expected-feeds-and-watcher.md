@@ -1,6 +1,13 @@
 # 0017. Expected feeds, the job queue and feed checks, as built in Phase 5
 
-Status: Accepted, 2026-11-30. Plan §3.3, §4, §9, §12, §12.1. Extends ADR 0003, ADR 0011 and ADR 0016.
+Status: Superseded by ADR 0025, 2026-12-20 (accepted 2026-11-30). Plan §3.3, §4, §9, §12, §12.1. Extended ADR 0003,
+ADR 0011 and ADR 0016.
+Note (2026-12-20): `vnr status` is removed by ADR 0024 (decision 13); the statuses stay in the server's API
+(`GET …/versions/{version}`, `GET …/versions?status=…`, `latest?status=seen`). `vnr import` is removed too, so the
+last consequence below is left with feed credentials; the import on package creation stays with the server until it
+shrinks.
+Note (2026-12-20): superseded by ADR 0025, the server shrink: expected feeds, the job table, the worker, the checks and
+syncs, the import on package creation and `vnr feeds` are removed. The first lease of a package reads no feed.
 
 ## Context
 

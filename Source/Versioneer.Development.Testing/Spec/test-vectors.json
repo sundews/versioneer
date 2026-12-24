@@ -1,6 +1,6 @@
 {
   "formatVersion": 1,
-  "description": "Generated from Sundew.Packaging\u0027s PackageVersioner by Versioneer.Development.SppVectorGenerator. Do not edit by hand. knownVersions are the versions SPP would find on the feed; in Versioneer they are the allocated and observed versions of the package.",
+  "description": "Generated from Sundew.Packaging\u0027s PackageVersioner by Versioneer.Development.SppVectorGenerator. Do not edit by hand. knownVersions are the versions SPP would find on the feed; in Versioneer they are the release tags and pending markers of the package.",
   "source": "sundews/Sundew.Packaging@2e4902c1ae",
   "buildDateTime": "2026-11-26T10:20:30Z",
   "cases": [

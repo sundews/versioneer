@@ -14,9 +14,9 @@ using System.Linq;
 using System.Threading.Tasks;
 using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Tokens;
-using Versioneer.Domain.Allocation;
 using Versioneer.Domain.Ecosystems;
 using Versioneer.Domain.Names;
+using Versioneer.Domain.Versioning;
 
 /// <summary>
 /// Versioneer's own access tokens: short-lived ES256 JWTs (plan §7). They carry everything a request needs, so no

@@ -17,7 +17,7 @@ using NuGet.Versioning;
 /// <summary>
 /// Computes a version the way SPP's <c>PackageVersioner</c> does (implementation plan §5.3). This is a copy, kept in
 /// agreement with SPP by <c>Spec/test-vectors.json</c>. Where SPP reads the feed, this reads
-/// <c>knownVersions</c>: the package's allocated and observed versions. The patch step of
+/// <c>knownVersions</c>: the versions taken, release tags and pending markers in git (ADR 0024). The patch step of
 /// <see cref="VersioningMode.AutomaticLatestPatch"/> (ADR 0023) is SPP's <c>SppPatchStep</c>; the vectors use step 1.
 /// </summary>
 public static partial class VersionCalculator

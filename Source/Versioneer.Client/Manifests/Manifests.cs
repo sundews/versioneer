@@ -39,15 +39,14 @@ internal static class Manifests
     /// <exception cref="FormatException">The file isn't a supported manifest, or can't be updated.</exception>
     public static void WriteVersion(string path, string version)
     {
-        var (text, encoding) = Read(path);
-        var updated = KindOf(path) switch
-        {
-            ManifestKind.MsBuild => MsBuildManifest.WriteVersion(text, version),
-            ManifestKind.Cargo => CargoManifest.WriteVersion(text, version, path),
-            _ => PackageJsonManifest.WriteVersion(text, version, path),
-        };
+        var (updated, encoding) = Update(path, version);
         File.WriteAllText(path, updated, encoding);
     }
+
+    /// <summary>Checks that a version can be written into a manifest, without writing it.</summary>
+    /// <param name="path">The manifest.</param>
+    /// <exception cref="FormatException">The file doesn't exist, isn't a supported manifest, or can't be updated.</exception>
+    public static void CheckWritable(string path) => Update(path, "0.0.0");
 
     /// <summary>Gets the kind of manifest from the file name.</summary>
     /// <param name="path">The file.</param>
@@ -79,6 +78,18 @@ internal static class Manifests
     /// <param name="text">The text.</param>
     /// <returns><c>\r\n</c> or <c>\n</c>.</returns>
     internal static string NewLineOf(string text) => text.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
+
+    private static (string Text, Encoding Encoding) Update(string path, string version)
+    {
+        var (text, encoding) = Read(path);
+        var updated = KindOf(path) switch
+        {
+            ManifestKind.MsBuild => MsBuildManifest.WriteVersion(text, version),
+            ManifestKind.Cargo => CargoManifest.WriteVersion(text, version, path),
+            _ => PackageJsonManifest.WriteVersion(text, version, path),
+        };
+        return (updated, encoding);
+    }
 
     private static (string Text, Encoding Encoding) Read(string path)
     {

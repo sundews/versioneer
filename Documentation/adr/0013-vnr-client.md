@@ -15,6 +15,17 @@ the commit they point to), `vnr base` finds the release base from the commits Ve
 --analysis-base` bumps from it.
 Note (2026-12-15): extended by ADR 0022, which replaces `vnr base` and `--analysis-base`: `vnr prepare` takes the
 package's lease and finds the release base, `vnr conclude` allocates with it, and `vnr lease keep` renews it.
+Note (2026-12-20): `vnr next` and `vnr record` are removed by ADR 0024 (decision 13): `vnr prepare` and
+`vnr conclude` number every build, and match the stage from the ref, or take `--stage`, as `vnr next` did.
+`vnr latest` and `vnr status` are removed too (ADR 0024, decision 13): they read the server's stored versions, which
+`vnr conclude` no longer writes; exit code 2 is left to `vnr import`.
+Note (2026-12-20): `vnr import` is removed too (ADR 0024, decision 13): it copied release tags or a feed's versions
+into the server's stored versions, which nothing reads any more. Exit code 2 goes with it: `vnr` exits with 0, or 1 on
+an error. The import sources of the decision below are gone from `Versioneer.Client`.
+Note (2026-12-20): partly superseded by ADR 0025. `vnr deploy-key` is removed; `vnr key generate` creates the key pairs
+of the server and its admin. `--key-id` and `--private-key` are for the admin's commands and `vnr token`; `vnr prepare`,
+`vnr conclude` and `vnr lease keep` don't have them. Assertions carry no `run_id`. A missing scheme is `three-part` (ADR
+0024): there is no `SchemeRequired` to retry.
 
 ## Context
 

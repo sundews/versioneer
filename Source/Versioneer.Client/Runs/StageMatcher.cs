@@ -20,6 +20,13 @@ using Versioneer.Client.Configuration;
 /// </summary>
 internal static class StageMatcher
 {
+    /// <summary>
+    /// The name of the built-in stage <c>none</c>: a prerelease, labelled <c>[Prefix-]u{yyyyMMdd-HHmmss}-none[-Postfix]</c>,
+    /// for builds that publish nothing. A stage named <c>none</c> in <c>versioneer.yml</c> replaces it. Only lowercase
+    /// <c>none</c> counts.
+    /// </summary>
+    public const string NoneStage = "none";
+
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(1);
 
     /// <summary>Finds the stage for a ref.</summary>
@@ -109,6 +116,17 @@ internal static class StageMatcher
             stage.MetadataFormat,
             hotfixBranch);
     }
+
+    /// <summary>
+    /// Creates the built-in stage <see cref="NoneStage"/>: always a prerelease, with the default prerelease label
+    /// (<c>[Prefix-]u{yyyyMMdd-HHmmss}-none[-Postfix]</c>), no metadata, and the given prefix and postfix, sanitized.
+    /// </summary>
+    /// <param name="prefix">The prerelease prefix, or <c>null</c>.</param>
+    /// <param name="postfix">The prerelease postfix, or <c>null</c>.</param>
+    /// <param name="hotfixBranch">Whether the build is on a hotfix branch.</param>
+    /// <returns>The match.</returns>
+    public static StageMatch None(string? prefix, string? postfix, bool hotfixBranch) =>
+        new(NoneStage, false, null, Sanitize(prefix), Sanitize(postfix), null, null, hotfixBranch);
 
     private static StageMatch Create(StageConfig stage, Match? match)
     {

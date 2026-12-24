@@ -9,8 +9,11 @@ namespace Versioneer.Client.Configuration;
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
+using Versioneer.Client.ReleaseStore;
+using Versioneer.Domain.Versioning;
 using YamlDotNet.Core;
 using YamlDotNet.RepresentationModel;
 
@@ -20,7 +23,7 @@ internal static class VersioneerConfigReader
     /// <summary>The file name looked for.</summary>
     public const string FileName = "versioneer.yml";
 
-    private static readonly string[] Keys = ["server", "package", "scheme", "base", "stages", "bump", "write"];
+    private static readonly string[] Keys = ["server", "package", "scheme", "base", "stages", "bump", "write", "patchStep", "remote", "markerPrefix", "tagPattern"];
     private static readonly string[] StageKeys = ["match", "prerelease", "stable", "prefix", "postfix", "metadata", "metadataFormat"];
     private static readonly string[] BumpNames = ["major", "minor", "patch"];
 
@@ -81,15 +84,58 @@ internal static class VersioneerConfigReader
         }
 
         YamlNodes.CheckKeys(root, Keys, source, string.Empty);
+        var scheme = YamlNodes.Scalar(root, "scheme", source);
         return new VersioneerConfig(
             path,
             YamlNodes.Scalar(root, "server", source),
             YamlNodes.Scalar(root, "package", source),
-            YamlNodes.Scalar(root, "scheme", source),
+            scheme,
             ReadBase(root, source),
             ReadStages(root, source),
             ReadBump(root, source),
-            YamlNodes.Strings(root, "write", source));
+            YamlNodes.Strings(root, "write", source),
+            ReadPatchStep(root, scheme, source),
+            Checked(root, "remote", source, ReleaseNaming.CheckRemote),
+            Checked(root, "markerPrefix", source, ReleaseNaming.CheckMarkerPrefix),
+            Checked(root, "tagPattern", source, x => ReleaseNaming.TagPrefixOf(x) + "*"));
+    }
+
+    /// <summary>
+    /// Reads <c>patchStep</c>: 1, 10 or 100 (ADR 0023), and above 1 only with the scheme three-part or no scheme.
+    /// </summary>
+    private static int ReadPatchStep(YamlMappingNode root, string? scheme, string source)
+    {
+        var value = YamlNodes.Scalar(root, "patchStep", source);
+        if (value == null)
+        {
+            return PatchSteps.Default;
+        }
+
+        if (!int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var step) || !PatchSteps.IsValid(step))
+        {
+            throw new FormatException($"{source}: patchStep must be 1, 10 or 100; {value} isn't.");
+        }
+
+        if (step != PatchSteps.Default && scheme != null && (!VersioningScheme.TryParse(scheme, out var parsed, out _) || parsed.Kind != SchemeKind.ThreePart))
+        {
+            throw new FormatException($"{source}: patchStep {value} leaves room for hotfixes, which only the scheme {VersioningScheme.ThreePartName} has; the scheme is {scheme}. Set patchStep to 1, or remove it.");
+        }
+
+        return step;
+    }
+
+    /// <summary>Reads a single value and checks it, naming the file and the setting when it is invalid.</summary>
+    private static string? Checked(YamlMappingNode root, string key, string source, Func<string, string> check)
+    {
+        var value = YamlNodes.Scalar(root, key, source);
+        try
+        {
+            return value == null ? null : check(value);
+        }
+        catch (FormatException exception)
+        {
+            throw new FormatException($"{source}: {key}: {exception.Message}", exception);
+        }
     }
 
     private static BaseSetting? ReadBase(YamlMappingNode root, string source)

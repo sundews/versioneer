@@ -31,11 +31,11 @@ public sealed class TrustTests
     }
 
     [Test]
-    public void A_deploy_key_or_token_wins_over_the_OIDC_token()
+    public void A_key_or_token_wins_over_the_OIDC_token()
     {
         var oidc = new Dictionary<string, string?> { ["VERSIONEER_ID_TOKEN"] = "eyJ" };
 
-        Credentials.Resolve(null, null, Env(new(oidc) { ["VERSIONEER_KEY_ID"] = "dk_1", ["VERSIONEER_PRIVATE_KEY"] = "pem" })).KeyId.Should().Be("dk_1");
+        Credentials.Resolve(null, null, Env(new(oidc) { ["VERSIONEER_KEY_ID"] = "admin", ["VERSIONEER_PRIVATE_KEY"] = "pem" })).KeyId.Should().Be("admin");
         Credentials.Resolve(null, null, Env(new(oidc) { ["VERSIONEER_TOKEN"] = "access" })).Should().Be(new Credentials("access", null, null));
         Credentials.Resolve(null, null, Env(oidc)).IdToken!.Value.Should().Be("eyJ");
         Credentials.Resolve(null, null, Env(new() { ["GITHUB_ACTIONS"] = "true" })).Hint.Should().Contain("permissions: id-token: write");

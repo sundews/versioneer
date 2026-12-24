@@ -3,6 +3,8 @@
     <TargetFramework>net11.0</TargetFramework>
     <Deterministic>true</Deterministic>
     <Version>0.1.0</Version>
+    <!-- CI sets BuildVersion to the version vnr gave the build (Documentation/adr/0028-releasing-and-deploying.md). -->
+    <Version Condition="'$(BuildVersion)' != ''">$(BuildVersion)</Version>
     <Nullable>enable</Nullable>
     <LangVersion>preview</LangVersion>
     <ImplicitUsings>disable</ImplicitUsings>

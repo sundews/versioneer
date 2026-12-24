@@ -28,7 +28,27 @@ public static class SecretFiles
     /// <summary>Where Docker mounts secrets.</summary>
     public const string DefaultDirectory = "/run/secrets";
 
+    /// <summary>The folder below the application on a web host, where IIS serves nothing from.</summary>
+    public static readonly string WebHostDirectory = Path.Combine("App_Data", "secrets");
+
     private const int MaxSize = 64 * 1024;
+
+    /// <summary>
+    /// Finds the folder: the one named, else <see cref="DefaultDirectory"/>, else <see cref="WebHostDirectory"/>. On Windows
+    /// the default isn't looked for: it would be a folder at the drive's root, where other sites of a shared host may write.
+    /// </summary>
+    /// <param name="configured">The value of <see cref="DirectoryVariable"/>; relative to the application, since IIS runs it in a folder of its own.</param>
+    /// <param name="application">The application's folder.</param>
+    /// <returns>The folder, which may not exist.</returns>
+    public static string FindDirectory(string? configured, string application)
+    {
+        if (configured != null)
+        {
+            return configured.Length == 0 ? string.Empty : Path.GetFullPath(configured, application);
+        }
+
+        return !OperatingSystem.IsWindows() && Directory.Exists(DefaultDirectory) ? DefaultDirectory : Path.Combine(application, WebHostDirectory);
+    }
 
     /// <summary>Adds the files in a folder to the configuration, if the folder exists.</summary>
     /// <param name="configuration">The configuration.</param>

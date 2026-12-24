@@ -18,7 +18,7 @@
     <ToolCommandName>vnr</ToolCommandName>
     <PackageId>Versioneer.Tool</PackageId>
     <ToolPackageRuntimeIdentifiers>win-x64;linux-x64;linux-arm64;osx-arm64;any</ToolPackageRuntimeIdentifiers>
-    <Description>vnr, the Versioneer client: gets the next version for a package build from a Versioneer server and writes it into manifests and CI outputs.</Description>
+    <Description>vnr, the Versioneer client: numbers a package build from the repository's release tags and pending markers, under a Versioneer lease for stable versions, and writes the version into manifests and CI outputs.</Description>
     <PackageTags>versioning;ci;nuget;cargo;npm</PackageTags>
   </PropertyGroup>
 

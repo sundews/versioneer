@@ -8,6 +8,20 @@ rules. Cases: `Spec/bump-vectors.json` (`patch-step/*`); `PatchStepTests` and `L
 `NextStageFileTests` (client, scratch git repositories) and `VnrLeaseTests` (`vnr prepare`, `vnr next` and
 `vnr conclude` against a real server).
 
+Note (2026-12-20): with ADR 0024, `vnr prepare` and `vnr conclude` take the step from `patchStep` in `versioneer.yml`
+instead of the package setting of decision 1 (`vnr prepare` fails when the lease's patch step differs from `patchStep`), and apply
+the rules of decision 2 to release tags and pending markers through `ReleaseRules` and `ReleaseNumbering` in
+`Versioneer.Domain`, which the server's checks now call too. The errors are the same codes, printed as
+`vnr: HotfixRoomTaken: …` with exit 1 instead of `409`. The server keeps the package setting; `vnr next` is removed
+by ADR 0024 (decision 13), and so is `vnr import`, which decision 9's warning about previewing hotfixes names. The
+cases above are as they were then: `NextStageFileTests` became `StageResolverTests`, and `VnrLeaseTests` runs
+`vnr prepare` and `vnr conclude` only.
+
+Note (2026-12-20): partly superseded by ADR 0025, the server shrink. The package setting (decisions 1 and 3), the hotfix
+flag and the patch step on the lease (decision 5) and the server's hotfix previews (`hotfixBase`, decision 9) are
+removed. `patchStep` in `versioneer.yml` is the only place for the step, and `vnr prepare` no longer compares it with the
+server's. The rules (decision 2), the counting, the detection on hotfix branches and the previews by `vnr` stay.
+
 ## Context
 
 With leases (ADR 0022) a build of an older commit after a newer release is refused as out of order: when main has

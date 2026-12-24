@@ -2,6 +2,11 @@
 
 Status: Accepted, 2026-11-27. Plan §3.2, §3.3, §5.1, §9, §10. Supersedes the mode rules in ADR 0002 and ADR 0009.
 
+Note (2026-12-20): partly superseded by ADR 0024 and ADR 0025. The schemes, their lines and their bumps stay. A
+package's scheme is `scheme` in `versioneer.yml` (default `three-part`), no longer stored on the server, on a claim or
+by the first request, so `SchemeRequired`, `SchemeMismatch` and the audited change are gone, and so are
+`versions:record`, `PUT …/line` and the package resource. The calendar's date is the runner's in UTC.
+
 ## Context
 
 The request carried SPP's `mode`, which mixed two things:

@@ -1,6 +1,10 @@
 # 0001. Hand out stable versions from a counter that may have gaps
 
-Status: Accepted, 2026-11-26. Plan §3.1–3.5.
+Status: Superseded by ADR 0024 and ADR 0025, 2026-12-20 (accepted 2026-11-26). Plan §3.1–3.5.
+
+Note (2026-12-20): the server's counter is gone. `vnr` numbers above the release tags and pending markers in git (ADR
+0024), a stable build takes the package's lease first (ADR 0022), and the server stores no versions and has no limit per
+line (ADR 0025). Still true: prereleases take no number, a re-run gets its version back, and numbers may have gaps.
 
 ## Context
 

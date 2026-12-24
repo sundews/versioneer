@@ -10,7 +10,7 @@ namespace Versioneer.Domain.Versioning;
 /// <summary>Requests a new line (implementation plan §3.3). A one-off request taken from the current run.</summary>
 public enum Bump
 {
-    /// <summary>Stay in the current line.</summary>
+    /// <summary>Stay in the release base's line.</summary>
     None,
 
     /// <summary>Move to the next patch line. Only valid for revision modes.</summary>

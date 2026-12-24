@@ -2,6 +2,10 @@
 
 Status: Accepted, 2026-11-26. Plan §12.1.
 
+Note (2026-12-20): partly superseded by ADR 0025. The limit per line, the prerelease timestamps and the job queue are no
+longer shared state, since they are gone, and there is no allocation to keep correct. The row lock and the unique indexes
+now guard the leases (ADR 0022); the rest stays.
+
 ## Context
 
 The public instance needs high availability: CI stable builds fail when Versioneer can't be reached. Self-hosters may

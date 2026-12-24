@@ -355,7 +355,7 @@ MigrationBackup/
 # Versioneer: local machine settings (test database credentials)
 .local/
 
-# Private keys, e.g. from vnr deploy-key generate, never belong in the repository.
+# Private keys, e.g. from vnr key generate, never belong in the repository.
 *.pem
 
 # Self-hosting secrets and settings (Deployment/compose)

@@ -15,6 +15,23 @@ a branch released above A) keeps the way out of `OutOfOrder` this ADR gives: a b
 stage `vnr prepare` no longer always skips the server: on a hotfix branch it finds A without a lease and writes it
 (ADR 0023, decision 9; see decision 9 below).
 
+Note (2026-12-20): for `vnr prepare` and `vnr conclude`, ADR 0024 supersedes the release base on the lease and the
+allocation under it (decisions 5, 9 and 11): `vnr prepare` fetches the release tags and pending markers under the
+lease and finds A among them without `PUT …/base`, and `vnr conclude` numbers locally and reserves the version as a
+pending marker, then releases the lease, which ends `released`. The lease itself, its line, the keeper (decision 10)
+and the release on failure stay; `vnr conclude` also renews the lease right before the reservation. `vnr next` and
+`vnr record` (decision 12, with the `LeaseHeld` retry) are removed by ADR 0024 (decision 13); the server's endpoints
+are unchanged. `vnr import` is removed too, so the way out of an empty A that imports the tags with their commits
+(decision 5 and the consequences) is gone from `vnr`, which reads the tags themselves; the server's text still names
+it until the server shrinks.
+
+Note (2026-12-20): partly superseded by ADR 0025, the server shrink. `PUT …/base` and the lease's base, hotfix and
+allocation (decisions 1, 4 and 5), waiting without a lease (decision 6), and the errors `LeaseNotHeld`,
+`LeaseBaseConflict`, `LeaseHeld` and `LeaseLost` are removed, and so is the end reason `allocated`. A lease is
+answered with `id`, `state`, `position`, `fence`, `expiresAt`, `holdUntil` and `endReason`. The keeper gets no key
+options (decision 10), and deploy keys are gone (decision 3). The lease, its line, its lapse and hold time, the commit
+check (decision 7) and the keeper stay. The first lease of a package writes `package.created` to the audit log.
+
 ## Context
 
 ADR 0021 found the release base in one call (`vnr base`) and allocated in another (`vnr next --analysis-base`), with a

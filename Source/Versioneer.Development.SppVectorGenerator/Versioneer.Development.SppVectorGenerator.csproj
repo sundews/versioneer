@@ -6,7 +6,7 @@
   -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <SundewPackagingRoot Condition="'$(SundewPackagingRoot)' == ''">$(MSBuildThisFileDirectory)..\..\..\..\dev\Sundew.Packaging</SundewPackagingRoot>
+    <SundewPackagingRoot Condition="'$(SundewPackagingRoot)' == ''">$(MSBuildThisFileDirectory)..\..\..\Sundew.Packaging</SundewPackagingRoot>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="$(SundewPackagingRoot)\Source\Sundew.Packaging\Sundew.Packaging.csproj" />

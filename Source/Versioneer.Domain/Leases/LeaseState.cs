@@ -13,7 +13,7 @@ public enum LeaseState
     /// <summary>In the package's waiting line; kept alive by polls.</summary>
     Waiting,
 
-    /// <summary>The package's one held lease: its holder finds the release base and allocates; kept alive by renewals.</summary>
+    /// <summary>The package's one held lease: its holder finds the release base and reserves its version in git; kept alive by renewals.</summary>
     Held,
 
     /// <summary>Over; see <see cref="LeaseEndReason"/>.</summary>

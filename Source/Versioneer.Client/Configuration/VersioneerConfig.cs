@@ -8,16 +8,24 @@
 namespace Versioneer.Client.Configuration;
 
 using System.Collections.Generic;
+using Versioneer.Domain.Versioning;
 
 /// <summary><c>versioneer.yml</c> (plan §10.1). Every setting can also be given on the command line, which wins.</summary>
 /// <param name="Path">The file it was read from, or <c>null</c> when there is none.</param>
 /// <param name="Server">The server's URL.</param>
 /// <param name="Package">The package, <c>ecosystem/name</c>.</param>
-/// <param name="Scheme">The scheme: sent as a check, or to set the scheme of a new package.</param>
-/// <param name="Base">The base version, or <c>null</c> to use the server's current line.</param>
+/// <param name="Scheme">The scheme the client numbers with (default three-part).</param>
+/// <param name="Base">The base version before the first release, or <c>null</c>.</param>
 /// <param name="Stages">The stages in the order they are tried.</param>
 /// <param name="Bump">Where a bump is taken from in the current run.</param>
 /// <param name="Write">Manifests to write the version into, relative to the file.</param>
+/// <param name="PatchStep">
+/// The step ordinary patches count in (ADR 0023): 1, 10 or 100; above 1 only with the scheme three-part. Only this
+/// file says it.
+/// </param>
+/// <param name="Remote">The git remote release tags and pending markers are fetched from and pushed to, or <c>null</c> for <c>origin</c>.</param>
+/// <param name="MarkerPrefix">The prefix of the pending markers, or <c>null</c> for <c>refs/versioneer/pending/</c>.</param>
+/// <param name="TagPattern">The pattern of the release tags, a prefix followed by <c>*</c>, or <c>null</c> for <c>v.*</c>; <c>--tag-pattern</c> wins.</param>
 internal sealed record VersioneerConfig(
     string? Path,
     string? Server,
@@ -26,10 +34,14 @@ internal sealed record VersioneerConfig(
     BaseSetting? Base,
     IReadOnlyList<StageConfig> Stages,
     BumpConfig? Bump,
-    IReadOnlyList<string> Write)
+    IReadOnlyList<string> Write,
+    int PatchStep = PatchSteps.Default,
+    string? Remote = null,
+    string? MarkerPrefix = null,
+    string? TagPattern = null)
 {
     /// <summary>Gets the configuration used when there is no file.</summary>
-    public static VersioneerConfig Empty { get; } = new(null, null, null, null, null, [], null, []);
+    public static VersioneerConfig Empty { get; } = new(null, null, null, null, null, [], null, [], PatchSteps.Default, null, null, null);
 
     /// <summary>Gets the folder relative paths are resolved against.</summary>
     public string BaseDirectory => this.Path == null ? System.IO.Directory.GetCurrentDirectory() : System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(this.Path))!;

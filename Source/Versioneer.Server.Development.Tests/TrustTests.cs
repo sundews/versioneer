@@ -37,7 +37,7 @@ public sealed class TrustTests
     [Before(Test)]
     public async Task InitializeAsync()
     {
-        if (TestDatabase.AdminConnectionString == null)
+        if (!TestDatabase.IsConfigured())
         {
             return;
         }
@@ -96,27 +96,31 @@ public sealed class TrustTests
     }
 
     [Test]
-    [RequiresPostgres]
+    [RequiresDatabase]
     public async Task A_matching_policy_grants_what_it_allows()
     {
         await this.ApplyAsync("nuget/Acme*", Policy("release", "acme/Acme.Tool", refs: ["refs/heads/main"], allow: ["stable", "prerelease"]));
 
         var (status, body) = await this.Server.ExchangeAsync(this.Issuer.GitHubToken(this.Server.Audience));
         var token = body.GetProperty("access_token").GetString()!;
-        var stable = await this.Server.NextAsync("nuget", "Acme.Tool", Stable("1.0"), token);
-        var bump = await this.Server.NextAsync("nuget", "Acme.Tool", Stable(null).With("bump", "minor"), token);
-        var other = await this.Server.NextAsync("nuget", "Other.Tool", Stable("1.0"), token);
+        var lease = await this.Server.TakeLeaseAsync("nuget", "Acme.Tool", token);
+        var other = await this.Server.TakeLeaseAsync("nuget", "Other.Tool", token);
+        await this.ApplyAsync("nuget/Acme*", Policy("release", "acme/Acme.Tool", allow: ["prerelease", "bump"]));
+        var withoutStable = await this.Server.ExchangeAsync(this.Issuer.GitHubToken(this.Server.Audience, runId: "1002"));
+        var refused = await this.Server.TakeLeaseAsync("nuget", "Acme.Tool", withoutStable.Body.GetProperty("access_token").GetString());
 
         status.Should().Be(200, body.ToString());
         body.GetProperty("issued_token_type").GetString().Should().Be("urn:ietf:params:oauth:token-type:access_token");
         body.GetProperty("scope").GetString().Should().Be("nuget/Acme*:stable nuget/Acme*:prerelease");
-        stable.Status.Should().Be(200, stable.Body.ToString());
-        bump.Status.Should().Be(403);
+        lease.Status.Should().Be(200, lease.Body.ToString());
         other.Status.Should().Be(403);
+        withoutStable.Body.GetProperty("scope").GetString().Should().Be("nuget/Acme*:prerelease nuget/Acme*:bump");
+        refused.Status.Should().Be(403, "only 'stable' lets a job take a lease");
+        refused.Body.GetProperty("code").GetString().Should().Be("Forbidden");
     }
 
     [Test]
-    [RequiresPostgres]
+    [RequiresDatabase]
     public async Task Refs_workflows_and_environments_restrict_a_policy()
     {
         await this.ApplyAsync(
@@ -138,8 +142,8 @@ public sealed class TrustTests
     }
 
     [Test]
-    [RequiresPostgres]
-    public async Task A_token_is_exchanged_once_and_a_rerun_gets_the_same_version()
+    [RequiresDatabase]
+    public async Task A_token_is_exchanged_once_and_the_same_run_gets_its_lease_back()
     {
         await this.ApplyAsync("nuget/Acme*", Policy("ci", "acme/Acme.Tool"));
         var token = this.Issuer.GitHubToken(this.Server.Audience, runId: "42");
@@ -147,18 +151,40 @@ public sealed class TrustTests
         var first = await this.Server.ExchangeAsync(token);
         var replay = await this.Server.ExchangeAsync(token);
         var rerun = await this.Server.ExchangeAsync(this.Issuer.GitHubToken(this.Server.Audience, runId: "42"));
-        var a = await this.Server.NextAsync("nuget", "Acme.Tool", Stable("3.1"), first.Body.GetProperty("access_token").GetString());
-        var b = await this.Server.NextAsync("nuget", "Acme.Tool", Stable("3.1"), rerun.Body.GetProperty("access_token").GetString());
+        var other = await this.Server.ExchangeAsync(this.Issuer.GitHubToken(this.Server.Audience, runId: "43"));
+        var a = await this.Server.TakeLeaseAsync("nuget", "Acme.Tool", first.Body.GetProperty("access_token").GetString());
+        var b = await this.Server.TakeLeaseAsync("nuget", "Acme.Tool", rerun.Body.GetProperty("access_token").GetString());
+        var c = await this.Server.TakeLeaseAsync("nuget", "Acme.Tool", other.Body.GetProperty("access_token").GetString());
 
         replay.Status.Should().Be(400);
         replay.Body.GetProperty("error_description").GetString().Should().Contain("already exchanged");
-        a.Body.GetProperty("version").GetString().Should().Be("3.1.0");
-        b.Body.GetProperty("version").GetString().Should().Be("3.1.0");
-        b.Body.GetProperty("reused").GetBoolean().Should().BeTrue();
+        a.Body.GetProperty("state").GetString().Should().Be("held");
+        b.Body.GetProperty("id").GetString().Should().Be(a.Body.GetProperty("id").GetString());
+        c.Body.GetProperty("position").GetInt32().Should().Be(1, "another run waits in line");
     }
 
     [Test]
-    [RequiresPostgres]
+    [RequiresDatabase]
+    public async Task A_job_reads_its_own_account_only()
+    {
+        await this.ApplyAsync("nuget/Acme*", Policy("ci", "acme/Acme.Tool"));
+        await this.Server.SendAsync(HttpMethod.Post, "/v1/accounts", new JsonObject { ["name"] = "someone-else", ["kind"] = "organization" }, this.admin);
+        var token = (await this.Server.ExchangeAsync(this.Issuer.GitHubToken(this.Server.Audience))).Body.GetProperty("access_token").GetString();
+
+        var own = await this.Server.SendAsync(HttpMethod.Get, "/v1/accounts/acme/claims", token: token);
+        var other = await this.Server.SendAsync(HttpMethod.Get, "/v1/accounts/someone-else/claims", token: token);
+        var accounts = await this.Server.SendAsync(HttpMethod.Get, "/v1/accounts", token: token);
+        var audit = await this.Server.SendAsync(HttpMethod.Get, "/v1/audit", token: token);
+
+        own.Status.Should().Be(200);
+        own.Body.EnumerateArray().Select(x => x.GetProperty("pattern").GetString()).Should().Equal("nuget/Acme*");
+        other.Status.Should().Be(404);
+        accounts.Status.Should().Be(403);
+        audit.Status.Should().Be(403);
+    }
+
+    [Test]
+    [RequiresDatabase]
     public async Task Tokens_for_another_audience_or_issuer_or_expired_are_refused()
     {
         await this.ApplyAsync("nuget/Acme*", Policy("ci", "acme/Acme.Tool"));
@@ -177,7 +203,7 @@ public sealed class TrustTests
     }
 
     [Test]
-    [RequiresPostgres]
+    [RequiresDatabase]
     public async Task Repository_and_owner_ids_are_pinned_on_first_use()
     {
         await this.ApplyAsync("nuget/Acme*", Policy("ci", "acme/*"));
@@ -200,7 +226,7 @@ public sealed class TrustTests
     }
 
     [Test]
-    [RequiresPostgres]
+    [RequiresDatabase]
     public async Task Applying_a_policy_with_an_id_replaces_the_pin()
     {
         await this.ApplyAsync("nuget/Acme*", Policy("ci", "acme/Acme.Tool", repositoryId: "501", ownerId: "77"));
@@ -215,7 +241,7 @@ public sealed class TrustTests
     }
 
     [Test]
-    [RequiresPostgres]
+    [RequiresDatabase]
     public async Task A_rotated_issuer_key_is_fetched_when_a_token_names_it()
     {
         await this.ApplyAsync("nuget/Acme*", Policy("ci", "acme/Acme.Tool"));
@@ -234,7 +260,7 @@ public sealed class TrustTests
     }
 
     [Test]
-    [RequiresPostgres]
+    [RequiresDatabase]
     public async Task GitLab_and_generic_issuers_map_their_own_claims()
     {
         await this.ApplyAsync("nuget/Acme*", Policy("gitlab", "acme/tools/acme-tool", issuer: "gitlab", refs: ["refs/heads/main"], workflows: [".gitlab-ci.yml"]));
@@ -266,7 +292,7 @@ public sealed class TrustTests
     }
 
     [Test]
-    [RequiresPostgres]
+    [RequiresDatabase]
     public async Task Apply_claims_the_pattern_and_replaces_the_patterns_policies()
     {
         var first = await this.ApplyAsync("nuget/Acme*", Policy("release", "acme/Acme.Tool"), Policy("branches", "acme/*", allow: ["prerelease"]));
@@ -282,7 +308,7 @@ public sealed class TrustTests
     }
 
     [Test]
-    [RequiresPostgres]
+    [RequiresDatabase]
     public async Task Apply_and_delete_check_their_input()
     {
         await this.ApplyAsync("nuget/Acme*", Policy("release", "acme/Acme.Tool"));
@@ -311,7 +337,7 @@ public sealed class TrustTests
     }
 
     [Test]
-    [RequiresPostgres]
+    [RequiresDatabase]
     public async Task Github_request_endpoint_tokens_work_like_any_other()
     {
         // The token vnr gets from ACTIONS_ID_TOKEN_REQUEST_URL is an ordinary OIDC token for the requested audience.
@@ -354,14 +380,6 @@ public sealed class TrustTests
     };
 
     private static JsonArray? Array(string[]? values) => values == null ? null : new JsonArray([.. values.Select(x => (JsonNode)x)]);
-
-    private static JsonObject Stable(string? baseVersion) => new()
-    {
-        ["scheme"] = "three-part",
-        ["base"] = baseVersion,
-        ["stage"] = "production",
-        ["isStable"] = true,
-    };
 
     private async Task<(int Status, JsonElement Body)> ApplyAsync(string package, params JsonObject[] policies)
     {

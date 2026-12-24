@@ -1,8 +1,9 @@
 # A Versioneer demo on Unraid
 
 This sets up Versioneer and its PostgreSQL database as two containers on an Unraid server, and walks through a first
-demo from a PC: an account, a deploy key, and versions handed out to a simulated CI run. Optionally, it then makes the
-server reachable from GitHub Actions for trusted publishing (no secrets in the workflow).
+demo from a PC: an account, a prerelease numbered from git, and what a stable version needs. Optionally, it then makes
+the server reachable from GitHub Actions for trusted publishing (no secrets in the workflow), which gives stable
+versions.
 
 It takes about 20 minutes. You need:
 - Unraid 6.12 or later on an x86-64 machine (the image is built for `linux/amd64` and `linux/arm64`).
@@ -110,7 +111,7 @@ The admin key is different: its private half stays on your PC and signs admin re
 to the server. On the PC, in the demo folder:
 
 ```powershell
-vnr deploy-key generate --out admin
+vnr key generate --out admin
 scp admin.pub root@tower:/mnt/user/appdata/versioneer/secrets/Versioneer__Admin__PublicKey
 ```
 
@@ -149,40 +150,32 @@ After half a minute, the container shows as **healthy** on the Docker tab. Its *
 
 ## 5. Try it
 
-Create an account, and a deploy key for a pretend CI pipeline. Adding the key claims the names it may version:
+Create an account, and list the accounts to see that the admin key works:
 
 ```powershell
 vnr account create demo @admin
-vnr deploy-key generate --out ci
-vnr deploy-key add "nuget/Demo*" --account demo --name ci --public-key ci.pub --expires 30d @admin
+vnr account list @admin
 ```
 
-`deploy-key add` prints the key's ID (`dk_…`). Now be the CI job: it gets the key as two environment variables,
-which in a real pipeline are secrets:
+Now be a CI job. It needs no key:
 
 ```powershell
-$env:VERSIONEER_KEY_ID = '<the dk_… ID>'
-$env:VERSIONEER_PRIVATE_KEY = "$PWD/ci.pem"
-
-vnr next -p nuget/Demo.Tool --stage production --base 1.0   # 1.0.0: the first version of a new package
-vnr next -p nuget/Demo.Tool --stage production              # 1.0.1: the server keeps the line, no feed involved
-vnr next -p nuget/Demo.Tool --stage production --bump minor # 1.1.0: a bump starts a new line
-vnr next -p nuget/Demo.Tool --stage feature --prerelease-format "u{DateTime}-{Stage}"   # 1.1.1-u20261130-…-feature
-vnr latest -p nuget/Demo.Tool                               # 1.1.0
-vnr status -p nuget/Demo.Tool                               # the scheme, the line and the recent versions
-vnr next -p nuget/Other.Tool --stage production --base 1.0  # refused: the key may only version nuget/Demo*
+git init -q demo; Set-Location demo; git commit -q --allow-empty -m first
+vnr conclude --lease none -p nuget/Demo.Tool --stage feature --prerelease-format "u{DateTime}-{Stage}" --base 1.0
+                                                            # 1.0.0-u20261220-…-feature: numbered from git, no server
+vnr prepare -p nuget/Demo.Tool --stage production           # refused with 401: only a CI job's OIDC token takes a lease
+git tag --list 'v.*'                                        # the released versions are the release tags (none yet)
+Set-Location ..
 ```
 
-What the demo shows: each build gets a unique version at once, from the server's counter, without waiting for a
-package feed to index the previous one. A re-run of the same CI run gets the same version back; outside CI, every
-call is a new build. With a `versioneer.yml` in a repository, `vnr next` finds the package, the stages and the bump by
-itself (see the [README](../README.md#use-vnr-in-ci)).
-
-When you're done being the CI job:
-
-```powershell
-Remove-Item Env:VERSIONEER_KEY_ID, Env:VERSIONEER_PRIVATE_KEY
-```
+What the demo shows: the versions live in the repository's release tags and pending markers (ADR 0024), so a
+prerelease is numbered from git without the server. (`vnr` warns that it can't read the remote `origin`, which the demo
+repository doesn't have, and uses the local tags.) A stable version needs the package's lease, which the server gives
+only to a CI job's workload identity (its OIDC token), not to a key: section 6 sets that up. A re-run of the same CI run
+gets the same version back. A repository with releases from before Versioneer brings them along as release tags that
+match `tagPattern` (SPP's `v.X.Y.Z` tags do); there is nothing to import. With a `versioneer.yml` in a repository,
+`vnr prepare` and `vnr conclude` find the package, the stages and the bump by themselves (see the
+[README](../README.md#use-vnr-in-ci)).
 
 ## 6. Optional: trusted publishing from GitHub Actions
 
@@ -194,8 +187,7 @@ Then, in the `versioneer` container's settings:
 - **Public URL**: the https URL, e.g. `https://versioneer.example.com`. From now on, use that URL everywhere, from the
   LAN too: tokens and signed requests name it, and requests that name another address are refused.
 - **Trusted proxy network** (advanced): the network the proxy connects from, e.g. `172.16.0.0/12` when the proxy is
-  another container. Only needed if client addresses matter (rate limits per address, deploy keys limited to
-  networks).
+  another container. Only needed if client addresses matter (rate limits per address).
 
 On the PC, with `VERSIONEER_SERVER` set to the public URL, apply a trust policy for your repository
 (`trust.yml`):
@@ -209,7 +201,7 @@ policies:
     match:
       repository: <your-user>/<your-repo>
       ref: refs/heads/main
-    allow: [stable, prerelease, bump]
+    allow: [stable]
 ```
 
 ```powershell
@@ -217,11 +209,12 @@ vnr trust apply -f trust.yml @admin
 ```
 
 `vnr` looks up the repository's and owner's GitHub IDs and pins them; for a private repository, set `GITHUB_TOKEN`
-first. A workflow in that repository now gets versions without any secret:
+first. A workflow in that repository now gets stable versions without any secret; it pushes the pending marker and
+the release tag with the checkout's token:
 
 ```yaml
 on: push
-permissions: { contents: read, id-token: write }
+permissions: { contents: write, id-token: write }
 jobs:
   version:
     runs-on: ubuntu-latest
@@ -229,6 +222,7 @@ jobs:
       VERSIONEER_SERVER: https://versioneer.example.com
     steps:
       - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
       - uses: actions/setup-dotnet@v4
         with: { dotnet-version: 11.x }
       - name: Build vnr
@@ -236,8 +230,17 @@ jobs:
         run: |
           git clone --depth 1 https://github.com/sundews/versioneer.git "$RUNNER_TEMP/versioneer"
           dotnet publish "$RUNNER_TEMP/versioneer/Source/Versioneer.Cli" -c Release -r linux-x64 -p:PublishAot=false -o "$RUNNER_TEMP/vnr"
+      - name: Prepare
+        id: prepare
+        run: $RUNNER_TEMP/vnr/vnr prepare -p nuget/Demo.Tool --stage production -o ">|lease={Lease}{NL}" --output-file $GITHUB_OUTPUT
       - name: Version
-        run: $RUNNER_TEMP/vnr/vnr next -p nuget/Demo.Tool --stage production
+        id: version
+        run: >
+          $RUNNER_TEMP/vnr/vnr conclude -p nuget/Demo.Tool --stage production --base 1.0
+          --lease "${{ steps.prepare.outputs.lease }}" -o ">|version={Version}{NL}" --output-file $GITHUB_OUTPUT
+      - name: Complete
+        if: always()
+        run: $RUNNER_TEMP/vnr/vnr complete --version "${{ steps.version.outputs.version }}" --publish-outcome "${{ job.status }}"
 ```
 
 Run it twice from the **Actions** tab with **Re-run jobs**: the re-run gets the same version.
@@ -269,8 +272,9 @@ More on configuration, upgrades and rotating the signing key: [self-hosting](sel
 | The log says `No password has been provided but the backend requires one`, or `password authentication failed` | The connection string has no password, or another one than the database's. PostgreSQL only reads its password when it creates the database; to start over, remove the `postgres` folder in appdata. |
 | The log repeats `The database can't be reached yet`, then the container stops | Versioneer couldn't reach PostgreSQL for a minute: check that `versioneer-postgres` runs, that both containers are on the `versioneer` network, and that the host in the connection string is `versioneer-postgres`. |
 | The container was healthy and turns unhealthy | `/health/ready` fails because the database stopped answering: check `versioneer-postgres`. |
-| `vnr` says the server refused the deploy key, and mentions the audience | **Public URL** is set, but `vnr` uses another address: set `VERSIONEER_SERVER` to the public URL. |
-| `vnr` says `Send an access token from /v1/auth/token` | No credentials: pass `@admin`, and define `$admin` (step 2) in the current PowerShell window. |
-| `vnr` says `This needs the admin key` | `vnr` signed in with something else, usually the deploy key variables from step 5. Pass `@admin`, which takes precedence, or remove the variables. |
-| `vnr` says `The server refused the deploy key 'admin': No admin key is configured` | `Versioneer__Admin__PublicKey` is missing from the secrets folder. If it refuses the key for another reason, the file holds another public key than `admin.pub`. |
+| `vnr` says `The server refused the key 'admin'`, and mentions the audience | **Public URL** is set, but `vnr` uses another address: set `VERSIONEER_SERVER` to the public URL. |
+| `vnr` says `Send an access token from /v1/auth/token` | No credentials. For an admin command, pass `@admin`, and define `$admin` (step 2) in the current PowerShell window. `vnr prepare` on a stable stage needs a CI job's OIDC token (step 6). |
+| `vnr` says `LeaseRequiresWorkload` | `vnr prepare` signed in with a key, because `VERSIONEER_KEY_ID` and `VERSIONEER_PRIVATE_KEY` are set. They come before the job's OIDC token: remove them. |
+| `vnr` says `This needs the admin key` | `vnr` signed in with something else than the admin key, e.g. a CI job's OIDC token. Pass `@admin`. |
+| `vnr` says `The server refused the key 'admin': No admin key is configured` | `Versioneer__Admin__PublicKey` is missing from the secrets folder. If it refuses the key for another reason, the file holds another public key than `admin.pub`. |
 | The console button on the Docker tab does nothing | The image has no shell, by design. Use the container's log, and `vnr`. |

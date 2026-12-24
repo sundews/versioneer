@@ -7,6 +7,10 @@ bumps from that release's line instead of the current line, without the repeated
 next patch in `three-part` too; requests without one follow this record.
 Note (2026-12-15): ADR 0022 replaces that release base with the one a stable build stores on the package's lease;
 the bump applies to it as above, and `patch` is no bump on `three-part` there.
+Note (2026-12-20): `vnr next` is removed by ADR 0024 (decision 13); `vnr conclude --bump` (or `--analysis`) gives
+the one-off bump, applied by `vnr` to the release tags and pending markers.
+Note (2026-12-20): partly superseded by ADR 0025. The server stores no current line any more, and the rule for repeated
+bumps is gone with it. That a bump is a one-off request of the current run stays.
 
 ## Context
 

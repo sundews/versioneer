@@ -58,10 +58,9 @@ internal sealed class Session : IDisposable
     /// <summary>Creates a session.</summary>
     /// <param name="context">The context.</param>
     /// <param name="options">The options.</param>
-    /// <param name="gitRef">The git ref to sign into assertions, if known.</param>
     /// <returns>The session.</returns>
     /// <exception cref="FormatException">An option or the configuration is invalid.</exception>
-    public static Session Create(CommandContext context, ServerOptions options, string? gitRef = null)
+    public static Session Create(CommandContext context, ServerOptions options)
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(options);
@@ -91,7 +90,7 @@ internal sealed class Session : IDisposable
         http.BaseAddress = baseAddress;
         http.Timeout = timeout;
         http.DefaultRequestHeaders.UserAgent.ParseAdd($"vnr/{typeof(Session).Assembly.GetName().Version?.ToString(3) ?? "0"}");
-        var client = new VersioneerClient(http, credentials, run?.RunId, gitRef ?? run?.Ref, run != null, context.Delay, context.Error.WriteLine, context.WorkingDirectory);
+        var client = new VersioneerClient(http, credentials, run?.RunId, run != null, context.Delay, context.WorkingDirectory);
         return new Session(context, config, run, credentials, http, client);
     }
 
@@ -106,10 +105,13 @@ internal sealed class Session : IDisposable
         return package;
     }
 
-    /// <summary>Resolves a path from the configuration file against its folder.</summary>
+    /// <summary>
+    /// Resolves a path from the configuration file against its folder. The file is shared between systems, so a
+    /// backslash separates folders everywhere; elsewhere than on Windows it would be part of a name.
+    /// </summary>
     /// <param name="path">The path.</param>
     /// <returns>The full path.</returns>
-    public string ConfigRelative(string path) => System.IO.Path.GetFullPath(path, this.Config.BaseDirectory);
+    public string ConfigRelative(string path) => System.IO.Path.GetFullPath(OperatingSystem.IsWindows() ? path : path.Replace('\\', '/'), this.Config.BaseDirectory);
 
     /// <summary>Notes that a lease was released in this session, so a later failure doesn't release it again.</summary>
     /// <param name="id">The lease's ID.</param>

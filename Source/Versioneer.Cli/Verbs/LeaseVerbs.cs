@@ -34,7 +34,7 @@ internal sealed class LeaseVerbs : IVerb
 /// <summary><c>vnr lease keep</c> (ADR 0022).</summary>
 internal sealed class LeaseKeepVerb : IVerb
 {
-    private readonly ServerArguments server = new();
+    private readonly ServerArguments server = new(withKey: false);
     private string package = string.Empty;
     private string lease = string.Empty;
     private string until = string.Empty;

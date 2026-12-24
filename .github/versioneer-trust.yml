@@ -1,0 +1,13 @@
+# Which builds may release Versioneer. An admin applies this file to the server; the build doesn't read it:
+#   vnr trust apply -f .github/versioneer-trust.yml --server https://versioneer.net --key-id admin --private-key admin.pem
+account: sundews
+package: nuget/Versioneer.Tool
+policies:
+  - name: github
+    issuer: github
+    match:
+      repository: sundews/versioneer
+      workflow: .github/workflows/dotnet.yml
+      # main: a commit message with an arrow and the word release
+      ref: ["refs/heads/main", "refs/tags/release", "refs/tags/release+publish"]
+    allow: [stable]

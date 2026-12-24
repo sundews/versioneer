@@ -16,7 +16,7 @@ using System.Threading.Tasks;
 
 /// <summary>
 /// The stage file <c>spt stage --stage-file</c> writes: the stage spt matched before restore, without a version. Only
-/// the fields <c>vnr next --stage-file</c> uses are read; the feeds, push sources and properties in the file are
+/// the fields <c>vnr prepare</c> and <c>vnr conclude</c> use with <c>--stage-file</c> are read; the feeds, push sources and properties in the file are
 /// ignored, like any other field.
 /// </summary>
 /// <param name="Schema">The file's schema; <see cref="CurrentSchema"/> is the one this vnr reads.</param>

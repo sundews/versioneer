@@ -5,7 +5,9 @@ on:
     branches:
       - '**'
     tags:
-      - "release*"
+      - release
+      - publish
+      - 'release\+publish'
   pull_request:
   workflow_dispatch:
     inputs:
@@ -15,28 +17,95 @@ on:
         default: true
 
 concurrency:
-  group: ${{ github.ref == 'refs/tags/release' && github.ref || github.run_id }}
+  group: ${{ startsWith(github.ref, 'refs/tags/') && github.ref || github.run_id }}
 
+# What a build does is decided by the last commit message on main, or by a tag of the same name (ADR 0028):
+#   => release             releases a stable version: the image, and the release tag v.X
+#   => publish             deploys a prerelease to https://versioneer.net
+#   => release + publish   releases a stable version and deploys it
+# Any other build on main is a prerelease that goes nowhere. Add => minor or => major to a release for those bumps.
+#
 # Builds, tests (including the PostgreSQL tests), publishes the server and vnr with Native AOT and smoke-tests them,
 # packs the vnr dotnet tool for each RID, builds and smoke-tests the server image for amd64 and arm64, and checks the
 # deployment templates. The image is pushed to GHCR (with an SBOM, provenance and a cosign signature) only for a
-# release tag or a manual run; the tool packages are build artifacts.
+# release or a manual run; the tool packages are build artifacts.
 env:
   IMAGE: ghcr.io/${{ github.repository }}
-  PUBLISH_IMAGE: ${{ (github.event_name == 'workflow_dispatch' && inputs.publish-image) || startsWith(github.ref, 'refs/tags/release') }}
 
 jobs:
+  version:
+    # Versioneer versions itself: vnr is built from this commit. Only a release asks the server, for the lease.
+    name: Version
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+    outputs:
+      release: ${{ steps.plan.outputs.release }}
+      publish: ${{ steps.plan.outputs.publish }}
+      version: ${{ steps.version.outputs.version }}
+      markerId: ${{ steps.version.outputs.markerId }}
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v7
+      with:
+        ref: ${{ github.sha }} # the tag that started the build is gone when it is re-run
+        fetch-depth: 0 # vnr finds the last release on the history
+    - name: Setup .NET
+      uses: actions/setup-dotnet@v6
+      with:
+        dotnet-version: |
+            11.x.x
+    - name: Publish vnr
+      run: dotnet publish ./Source/Versioneer.Cli -r linux-x64 -c Release --self-contained -p:PublishAot=false -o artifacts/vnr
+    - name: Plan
+      id: plan
+      shell: pwsh
+      run: ./Source/Build/Get-BuildPlan.ps1 -EventName $env:GITHUB_EVENT_NAME -Ref $env:GITHUB_REF -CommitMessage ((git log -1 --pretty=%B) -join "`n") | Tee-Object -Append $env:GITHUB_OUTPUT
+    - name: Remove the tag that started the build
+      # So it can be pushed again. Only release, publish and release+publish start a build by a push; a manual run may
+      # be on a release tag, which must stay. A re-run finds the tag gone, or pushed again for another commit.
+      if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+      run: |
+        if git ls-remote origin "$GITHUB_REF" "$GITHUB_REF^{}" | grep -q "^$GITHUB_SHA"; then
+          git push --delete origin "$GITHUB_REF"
+        fi
+    - name: Prepare
+      id: prepare
+      run: artifacts/vnr/vnr prepare --stage ${{ steps.plan.outputs.stage }} -o ">|lease={Lease}{NL}" --output-file "$GITHUB_OUTPUT"
+    - name: Version
+      id: version
+      # Also after a failure, to release the lease.
+      if: always() && steps.plan.outputs.stage != ''
+      run: >
+        artifacts/vnr/vnr conclude --stage ${{ steps.plan.outputs.stage }} --lease "${{ steps.prepare.outputs.lease }}"
+        --job-status "${{ job.status }}" -o ">|version={FullVersion}{NL}" ">|markerId={MarkerId}{NL}" --output-file "$GITHUB_OUTPUT"
+    - name: Summary
+      run: echo "### ${{ steps.version.outputs.version }} (release ${{ steps.plan.outputs.release }}, publish ${{ steps.plan.outputs.publish }})" >> "$GITHUB_STEP_SUMMARY"
+    - name: Keep vnr for the release tag
+      if: steps.plan.outputs.release == 'true'
+      uses: actions/upload-artifact@v4
+      with:
+        name: vnr-for-release
+        path: artifacts/vnr
+        retention-days: 7
+
   build:
     name: .NET
+    needs: version
     runs-on: windows-latest
     permissions:
       contents: read
     env:
+      BuildVersion: ${{ needs.version.outputs.version }}
       solutionPath: ./Source/Versioneer.slnx
       VERSIONEER_TEST_POSTGRES: 'Host=127.0.0.1;Port=5432;Username=postgres;Password=root;Database=postgres'
+      VERSIONEER_TEST_SQLSERVER: 'Server=(localdb)\MSSQLLocalDB;Integrated Security=true;Encrypt=false;Initial Catalog=master'
     steps:
     - name: Checkout
       uses: actions/checkout@v7
+      with:
+        ref: ${{ github.sha }}
     - name: Setup .NET
       uses: actions/setup-dotnet@v6
       with:
@@ -48,6 +117,8 @@ jobs:
         $pgService = Get-Service -Name postgresql*
         Set-Service -InputObject $pgService -Status running -StartupType automatic
         & "$env:PGBIN\pg_isready" --host 127.0.0.1 --timeout 30
+    - name: Start SQL Server LocalDB
+      run: sqllocaldb start MSSQLLocalDB
     - name: Restore
       run: dotnet restore ${{ env.solutionPath }} --verbosity normal
     - name: Build
@@ -56,13 +127,35 @@ jobs:
       # From Source/, where global.json selects Microsoft.Testing.Platform (as in Sundew.Base).
       working-directory: ./Source
       run: dotnet test --solution Versioneer.slnx --verbosity normal --configuration Release --no-build
+    - name: Test the server on SQL Server
+      # The store tests above run on both databases; the server's run on one, PostgreSQL unless this says otherwise.
+      working-directory: ./Source
+      env:
+        VERSIONEER_TEST_PROVIDER: sqlserver
+      run: dotnet test --project Versioneer.Server.Development.Tests/Versioneer.Server.Development.Tests.csproj --configuration Release --no-build
     - name: Publish with Native AOT
       run: |
         dotnet publish ./Source/Versioneer.Server -r win-x64 -c Release -o artifacts/publish/server -p:"ContinuousIntegrationBuild=true"
         dotnet publish ./Source/Versioneer.Cli -r win-x64 -c Release -o artifacts/publish/vnr -p:"ContinuousIntegrationBuild=true"
     - name: AOT smoke test
       # The published server and vnr end to end, on a scratch database (unit tests run on the JIT, plan §12).
-      run: ./Source/Build/Test-AotSmoke.ps1
+      run: |
+        ./Source/Build/Test-AotSmoke.ps1
+        ./Source/Build/Test-AotSmoke.ps1 -Provider sqlserver
+    - name: Smoke-test the server in IIS Express
+      # As a Windows web host runs it (Documentation/iis.md). The 64-bit one is what deploy uploads.
+      run: |
+        ./Source/Build/Publish-Iis.ps1
+        ./Source/Build/Test-AotSmoke.ps1 -Provider sqlserver -Iis artifacts/publish/iis
+        ./Source/Build/Publish-Iis.ps1 -Runtime win-x64 -Output artifacts/publish/iis-x64
+        ./Source/Build/Test-AotSmoke.ps1 -Provider sqlserver -Iis artifacts/publish/iis-x64
+    - name: Upload the site
+      if: needs.version.outputs.publish == 'true'
+      uses: actions/upload-artifact@v4
+      with:
+        name: site
+        path: artifacts/publish/iis-x64
+        retention-days: 7
     - name: Pack the vnr tool (any, pointer)
       # The framework-dependent fallback and the package users install; the native packages come from the vnr job.
       run: |
@@ -85,12 +178,17 @@ jobs:
           - { os: ubuntu-latest, rid: linux-x64 }
           - { os: ubuntu-24.04-arm, rid: linux-arm64 }
           - { os: macos-latest, rid: osx-arm64 }
+    needs: version
     runs-on: ${{ matrix.os }}
     permissions:
       contents: read
+    env:
+      BuildVersion: ${{ needs.version.outputs.version }}
     steps:
     - name: Checkout
       uses: actions/checkout@v7
+      with:
+        ref: ${{ github.sha }}
     - name: Setup .NET
       uses: actions/setup-dotnet@v6
       with:
@@ -105,8 +203,8 @@ jobs:
         $vnr = Join-Path artifacts/publish/vnr ($IsWindows ? 'vnr.exe' : 'vnr')
         & $vnr --version
         if ($LASTEXITCODE -ne 0) { throw "vnr --version failed: $LASTEXITCODE" }
-        & $vnr deploy-key generate --out smoke
-        if ($LASTEXITCODE -ne 0 -or -not (Test-Path smoke.pem)) { throw 'vnr deploy-key generate failed.' }
+        & $vnr key generate --out smoke
+        if ($LASTEXITCODE -ne 0 -or -not (Test-Path smoke.pem)) { throw 'vnr key generate failed.' }
     - name: Upload the vnr tool package
       uses: actions/upload-artifact@v4
       with:
@@ -122,10 +220,14 @@ jobs:
         include:
           - { os: ubuntu-latest, arch: amd64, rid: linux-x64 }
           - { os: ubuntu-24.04-arm, arch: arm64, rid: linux-arm64 }
+    needs: version
     runs-on: ${{ matrix.os }}
     permissions:
       contents: read
       packages: write
+    env:
+      BuildVersion: ${{ needs.version.outputs.version }}
+      PUBLISH_IMAGE: ${{ (github.event_name == 'workflow_dispatch' && inputs.publish-image) || needs.version.outputs.release == 'true' }}
     services:
       postgres:
         image: postgres:17
@@ -138,6 +240,8 @@ jobs:
     steps:
     - name: Checkout
       uses: actions/checkout@v7
+      with:
+        ref: ${{ github.sha }}
     - name: Setup .NET
       uses: actions/setup-dotnet@v6
       with:
@@ -151,7 +255,9 @@ jobs:
         context: .
         load: true
         tags: versioneer:ci
-        build-args: COMMIT_ID=${{ github.sha }}
+        build-args: |
+          COMMIT_ID=${{ github.sha }}
+          BUILD_VERSION=${{ needs.version.outputs.version }}
         provenance: false
         cache-from: type=gha,scope=image-${{ matrix.arch }}
         cache-to: type=gha,mode=max,scope=image-${{ matrix.arch }}
@@ -163,6 +269,20 @@ jobs:
       # The AOT smoke test with the server in the container, and the image's health check.
       shell: pwsh
       run: ./Source/Build/Test-AotSmoke.ps1 -Image versioneer:ci -ConnectionString 'Host=127.0.0.1;Port=5432;Username=postgres;Password=root;Database=postgres'
+    - name: Smoke-test the image on SQL Server
+      # Microsoft has SQL Server's image for amd64 only.
+      if: matrix.arch == 'amd64'
+      shell: pwsh
+      run: |
+        docker run -d --name sqlserver -p 1433:1433 -e ACCEPT_EULA=Y -e MSSQL_SA_PASSWORD=Smoke-Test-1 mcr.microsoft.com/mssql/server:2025-latest
+        $connection = 'Server=tcp:127.0.0.1,1433;User ID=sa;Password=Smoke-Test-1;TrustServerCertificate=true;Initial Catalog=master'
+        foreach ($attempt in 1..60) {
+          docker exec sqlserver /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P Smoke-Test-1 -C -Q 'select 1' *> $null
+          if ($LASTEXITCODE -eq 0) { break }
+          Start-Sleep -Seconds 2
+        }
+        ./Source/Build/Test-AotSmoke.ps1 -Image versioneer:ci -Provider sqlserver -ConnectionString $connection
+        docker rm -f sqlserver
     - name: Start the compose stack
       # The self-hosting setup from Documentation/self-hosting.md, waiting for both health checks.
       if: matrix.arch == 'amd64'
@@ -174,8 +294,8 @@ jobs:
         $password = [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(24))
         Set-Content secrets/postgres-password $password -NoNewline
         Set-Content secrets/connection-string "Host=postgres;Database=versioneer;Username=versioneer;Password=$password" -NoNewline
-        & $vnr deploy-key generate --out secrets/signing
-        & $vnr deploy-key generate --out secrets/admin
+        & $vnr key generate --out secrets/signing
+        & $vnr key generate --out secrets/admin
         chmod 700 secrets
         chmod 444 secrets/*
         $env:VERSIONEER_IMAGE = 'versioneer:ci'
@@ -199,7 +319,9 @@ jobs:
       with:
         context: .
         platforms: linux/${{ matrix.arch }}
-        build-args: COMMIT_ID=${{ github.sha }}
+        build-args: |
+          COMMIT_ID=${{ github.sha }}
+          BUILD_VERSION=${{ needs.version.outputs.version }}
         outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
         sbom: true
         provenance: mode=max
@@ -216,19 +338,34 @@ jobs:
       with:
         name: image-digest-${{ matrix.arch }}
         path: ${{ runner.temp }}/digests/*
-        retention-days: 1
+        retention-days: 7
 
   image-publish:
     # Joins the two architectures into one multi-arch image and signs it (keyless, with the workflow's OIDC identity).
     name: Publish the image
-    needs: [build, image, templates]
-    if: (github.event_name == 'workflow_dispatch' && inputs.publish-image) || startsWith(github.ref, 'refs/tags/release')
+    needs: [version, build, vnr, image, templates]
+    if: (github.event_name == 'workflow_dispatch' && inputs.publish-image) || needs.version.outputs.release == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
       id-token: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      MARKER_ID: ${{ needs.version.outputs.markerId }}
     steps:
+    - name: Check the reserved version
+      # When a job failed, complete gave the version back; re-running only the failed jobs must not publish it then.
+      id: reservation
+      if: needs.version.outputs.release == 'true'
+      run: |
+        refs=$(git ls-remote "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "refs/versioneer/pending/v.$VERSION" "refs/tags/v.$VERSION")
+        if [ -z "$refs" ] || { [ -n "$MARKER_ID" ] && ! grep -q "^$MARKER_ID" <<< "$refs" && ! grep -q "refs/tags/" <<< "$refs"; }; then
+          echo "::error::The version $VERSION was given back after a job failed. Use 'Re-run all jobs' instead of 'Re-run failed jobs'."
+          exit 1
+        fi
+        highest=$( { git ls-remote --refs "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" 'refs/tags/v.*' | sed 's|.*refs/tags/v\.||'; echo "$VERSION"; } | sort -V | tail -n 1)
+        echo "latest=$([ "$highest" = "$VERSION" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
     - name: Download the digests
       uses: actions/download-artifact@v4
       with:
@@ -251,7 +388,8 @@ jobs:
         tags: |
           type=sha
           type=ref,event=branch
-          type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/release') }}
+          type=raw,value=${{ needs.version.outputs.version }}
+          type=raw,value=latest,enable=${{ steps.reservation.outputs.latest == 'true' }}
     - name: Create the multi-arch image
       working-directory: ${{ runner.temp }}/digests
       run: |
@@ -265,6 +403,74 @@ jobs:
         cosign sign --yes "${{ env.IMAGE }}@${digest}"
         echo "Published ${{ env.IMAGE }}@${digest}" >> "$GITHUB_STEP_SUMMARY"
 
+  complete:
+    # Turns the reserved version into the release tag, or gives it back when nothing was published. After a failed
+    # publish the reservation stays: re-run the failed jobs, and they publish the same version.
+    name: Complete the release
+    needs: [version, build, vnr, image, templates, image-publish]
+    if: always() && needs.version.outputs.release == 'true' && needs.version.outputs.version != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v7
+      with:
+        ref: ${{ github.sha }}
+        fetch-depth: 0
+    - name: Download vnr
+      uses: actions/download-artifact@v4
+      with:
+        name: vnr-for-release
+        path: ${{ runner.temp }}/vnr
+    - name: Complete
+      run: |
+        chmod +x "$RUNNER_TEMP/vnr/vnr"
+        "$RUNNER_TEMP/vnr/vnr" complete --version "${{ needs.version.outputs.version }}" --marker "${{ needs.version.outputs.markerId }}" \
+          --publish-outcome "${{ needs.image-publish.result }}"
+
+  deploy:
+    # Uploads the site to the web host that runs https://versioneer.net (Documentation/iis.md). A release is tagged first.
+    name: Deploy
+    needs: [version, build, vnr, image, templates, image-publish, complete]
+    if: >-
+      !cancelled() && needs.version.outputs.publish == 'true'
+      && needs.build.result == 'success' && needs.vnr.result == 'success' && needs.image.result == 'success' && needs.templates.result == 'success'
+      && (needs.version.outputs.release != 'true' || (needs.image-publish.result == 'success' && needs.complete.result == 'success'))
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    environment:
+      name: versioneer.net
+      url: https://versioneer.net/v1/info
+    concurrency:
+      group: deploy
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v7
+      with:
+        ref: ${{ github.sha }}
+        fetch-depth: 0 # to tell whether a newer commit is deployed already
+    - name: Download the site
+      uses: actions/download-artifact@v4
+      with:
+        name: site
+        path: artifacts/site
+    - name: Deploy
+      shell: pwsh
+      env:
+        DEPLOY_FTP_USERNAME: ${{ secrets.DEPLOY_FTP_USERNAME }}
+        DEPLOY_FTP_PASSWORD: ${{ secrets.DEPLOY_FTP_PASSWORD }}
+        SITE_FOLDER: ${{ vars.DEPLOY_FTP_FOLDER }}
+        SITE_VERSION: ${{ needs.version.outputs.version }}
+        # Builds of main may overtake each other; a tag deploys any commit.
+        NOT_BEFORE: ${{ !startsWith(github.ref, 'refs/tags/') && github.sha || '' }}
+      run: >
+        ./Source/Build/Deploy-Ftp.ps1 -Folder artifacts/site -Server sr12.firestorm.ch -SiteFolder $env:SITE_FOLDER
+        -Url https://versioneer.net -Version $env:SITE_VERSION -SkipIfNewerThan $env:NOT_BEFORE
+    - name: Summary
+      run: Add-Content $env:GITHUB_STEP_SUMMARY "https://versioneer.net runs $((Invoke-RestMethod https://versioneer.net/v1/info -TimeoutSec 60).version)"
+
   templates:
     name: Deployment templates
     runs-on: ubuntu-latest
@@ -273,11 +479,16 @@ jobs:
     steps:
     - name: Checkout
       uses: actions/checkout@v7
-    - name: Build the Bicep template
+      with:
+        ref: ${{ github.sha }}
+    - name: Build the Bicep templates
       run: |
         az bicep install
         az bicep build --file Deployment/azure/main.bicep --stdout > /dev/null
         az bicep build-params --file Deployment/azure/main.bicepparam --stdout > /dev/null
+        az bicep build --file Deployment/azure/free.bicep --stdout > /dev/null
+        VERSIONEER_IMAGE=i VERSIONEER_SQL_PASSWORD=check-check-check-check VERSIONEER_SIGNING_KEY=s VERSIONEER_ADMIN_PUBLIC_KEY=a \
+          az bicep build-params --file Deployment/azure/free.bicepparam --stdout > /dev/null
     - name: Check the compose file and fly.toml
       run: |
         mkdir -p Deployment/compose/secrets

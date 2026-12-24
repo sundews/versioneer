@@ -17,6 +17,9 @@ public sealed record LeaseSettings(TimeSpan Expiry, TimeSpan MaxHold)
     /// <summary>The hold time when the client asks for none.</summary>
     public static readonly TimeSpan DefaultHold = TimeSpan.FromMinutes(15);
 
+    /// <summary>How long ended leases are kept, to look up why a build lost one.</summary>
+    public static readonly TimeSpan Retention = TimeSpan.FromDays(90);
+
     /// <summary>Gets the defaults: 120 seconds of expiry, an hour of maximum hold.</summary>
     public static LeaseSettings Default { get; } = new(TimeSpan.FromSeconds(120), TimeSpan.FromHours(1));
 

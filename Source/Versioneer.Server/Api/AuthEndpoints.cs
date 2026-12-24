@@ -36,7 +36,7 @@ internal static class AuthEndpoints
     {
         app.MapPost(TokenPath, TokenAsync)
             .WithTags("Auth")
-            .WithSummary("Exchanges a CI job's OIDC token (RFC 8693) or a client assertion signed with a deploy key (RFC 7523) for a 15-minute access token.")
+            .WithSummary("Exchanges a CI job's OIDC token (RFC 8693) or a client assertion signed with the admin key (RFC 7523) for a 15-minute access token.")
             .Produces<TokenResponse>()
             .Produces<TokenError>(StatusCodes.Status400BadRequest)
             .Produces<TokenError>(StatusCodes.Status401Unauthorized)
@@ -79,7 +79,7 @@ internal static class AuthEndpoints
         {
             if (oidc.Issuers.Count == 0)
             {
-                return Error(StatusCodes.Status400BadRequest, "unsupported_grant_type", "This server trusts no OIDC issuers (Versioneer:Oidc:Issuers). Use a deploy key.");
+                return Error(StatusCodes.Status400BadRequest, "unsupported_grant_type", "This server trusts no OIDC issuers (Versioneer:Oidc:Issuers).");
             }
 
             var subjectToken = form["subject_token"].ToString();
@@ -123,7 +123,7 @@ internal static class AuthEndpoints
                 audiences.Add($"{http.Request.Scheme}://{http.Request.Host}{TokenPath}");
             }
 
-            (caller, error) = await assertions.ValidateAsync(form["client_assertion"].ToString(), audiences, http.Connection.RemoteIpAddress, cancellationToken).ConfigureAwait(false);
+            (caller, error) = await assertions.ValidateAsync(form["client_assertion"].ToString(), audiences, cancellationToken).ConfigureAwait(false);
             if (caller == null)
             {
                 return Error(StatusCodes.Status401Unauthorized, "invalid_client", error!);
@@ -134,7 +134,7 @@ internal static class AuthEndpoints
             return Error(
                 StatusCodes.Status400BadRequest,
                 "invalid_request",
-                $"Send grant_type={TokenExchange} with a CI job's OIDC token, or grant_type={ClientCredentials} with client_assertion_type={JwtBearerAssertion} and a client_assertion signed with a deploy key.");
+                $"Send grant_type={TokenExchange} with a CI job's OIDC token, or grant_type={ClientCredentials} with client_assertion_type={JwtBearerAssertion} and a client_assertion signed with the admin key.");
         }
 
         http.Response.Headers.CacheControl = "no-store";

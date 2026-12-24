@@ -1,2 +1,0 @@
-{"name":"a","vers":"0.0.1","deps":[],"cksum":"e2de67d33740740204b1927c5f1321a6e2b3c7f29d761eb55255277142cc7cd9","features":{},"yanked":false,"links":null}
-{"name":"a","vers":"0.1.0","deps":[{"name":"num-traits","req":"^0.2","features":[],"optional":false,"default_features":true,"target":null,"kind":"normal"}],"cksum":"81081356d4ad893eb549f6c5bff15b0112b8ab1fb96dedc546d26ea954aa7daa","features":{"default":[]},"yanked":false,"links":null,"v":2,"features2":{},"rust_version":"1.70","pubtime":"2025-08-12T16:02:51Z"}

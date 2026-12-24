@@ -1,5 +1,31 @@
 # Versioneer – Design & Implementation Plan
 
+> Revision 23, 2026-12-20. Versioneer releases and deploys itself from GitHub (ADR 0028), and runs at
+> https://versioneer.net. Updated: §15.
+> Revision 22, 2026-12-20. The server also runs in IIS on a Windows web host, and leases that ended 90 days ago are
+> deleted (ADR 0027). Updated: §15.
+> Revision 21, 2026-12-20. The server also runs on SQL Server and Azure SQL Database (ADR 0026), and there is a free
+> setup on Azure. Updated: §12, §12.1 and §15.
+> Revision 20, 2026-12-20. SPP's tests run the shared test cases, and `vnr` is tested on Linux. The pipeline examples
+> name their shell, and the migration steps say what to remove. Updated: §5.3, §7.1, §13, §14 and §15.
+> Revision 19, 2026-12-20. The `vnr tag` tools (step 4 of the tag store, §15) are built: `list`, `fetch`, `check`,
+> `create` and `prune` (ADR 0024 decision 14). Updated: §4.1, §10.2 and §15.
+> Revision 18, 2026-12-20. The tag store is tested on GitHub, except rulesets (ADR 0024, "Tested on GitHub"). Updated:
+> §15 and §16.
+> Revision 17, 2026-12-20. Versioneer was never deployed, so one initial migration replaces the numbered ones before it
+> and there is nothing to upgrade; `packages.is_private` is dropped, and CI without OIDC tokens having no stable version
+> is accepted (Kim, ADR 0025). Updated: §5.1, §7.2, §15 and §16.
+> Revision 16, 2026-12-20. The server shrink (step 3 of the tag store, §15) is built: the server keeps only the lease,
+> with accounts, claims, trust policies, OIDC and the audit log (ADR 0025). Stored versions, expected feeds, import,
+> `Versioneer.Feeds`, feed credentials, deploy keys and the server's scheme and patch step are gone, and so are `vnr
+> feeds` and `vnr feed-credentials`; `vnr deploy-key generate` became `vnr key generate`. Updated: §1, §3 to §7, §9 to
+> §12.1, §15 and §16.
+> Revision 15, 2026-12-20. Git is the version store (ADR 0024): release tags and pending markers, numbered by `vnr
+> prepare`, `vnr conclude` and `vnr complete`; the server keeps the per-package lease, accounts, claims, trust policies,
+> OIDC and the audit log. `vnr next` and `vnr record` (ADR 0024 decision 13), `vnr latest` and `vnr status` (they
+> read the server's stored versions) and `vnr import` (nothing reads what it stores) are removed (Kim, 2026-12-20).
+> Stored versions, expected feeds and the server's import go in the server shrink (§15). Rewritten: §1, §3 to §5, §8
+> to §11, §12.1 and §13 to §16; §2, §7 and §12 updated; this revision also takes in ADRs 0019 to 0023.
 > Revision 14, 2026-12-12. Phase 5: feed credentials (ADR 0018).
 > Revision 13, 2026-11-30. Phase 5: expected feeds and the feed watcher (ADR 0017).
 > Revision 12, 2026-11-30. Phase 5 started: `Versioneer.Feeds` with the `nuget-v3`, `npm` and `cargo-sparse`
@@ -17,6 +43,7 @@
 > longer send a mode (§3.2, ADR 0010). Import and watching from every package manager through feed sources (§4.1,
 > ADR 0011). Phase 2 done; details settled while building it are in ADR 0012 (§7.2, §9).
 > Decisions marked **(decided)** were agreed in design discussions. Decisions marked **(proposed)** still need sign-off.
+> A decision that was replaced says so in one line and points to the record that replaced it.
 
 ## 1. Problem
 
@@ -27,8 +54,15 @@ version (`ILatestPackageVersionCommand` / `IPackageExistsCommand` in `Sundew.Pac
    If it doesn't, the next build reads a stale "latest" and calculates a duplicate version.
 2. **NuGet-only.** Other ecosystems (npm, cargo, PyPI, containers, plain zip artifacts) can't use it.
 
-Versioneer is the **source of truth for version numbers**. It hands out versions immediately and stores no packages.
-Feed watching is asynchronous and never blocks a build.
+Versioneer gives each build its version without reading a feed. **The repository is the version store (decided, ADR
+0024)**: a released version is its release tag, and a version a run has reserved but not yet published is a pending
+marker next to the tags. `vnr` numbers versions locally from them. The Versioneer server keeps only what can't live in
+git: the per-package **lease** that lets one stable build at a time find its release base and reserve its version,
+plus accounts, name claims, trust policies, OIDC trusted publishing and the audit log (ADR 0025). Prereleases need no
+server. No build waits for a feed.
+
+The design started with the server as the store: it allocated every version and watched feeds for the ones pushed
+outside it (revisions 1 to 14). ADR 0024 replaced that; the parts it replaced say so below.
 
 Versioneer runs as a **public instance** and can also be **self-hosted** **(decided)**. Both use the same container
 image; the differences are configuration.
@@ -41,235 +75,162 @@ Not as a whole. The parts that exist:
 |---|---|---|
 | Build-number counters | [increment.build](https://github.com/CS6/increment.build), [buildnumber.dev](https://github-redirect.dependabot.com/ldiqual/buildnumber.dev), [liejuntao001/buildnumber](https://github.com/liejuntao001/buildnumber), Azure DevOps `counter()`, TeamCity counters | One integer per key. No semver lines, stages or prerelease formats, no name ownership, no feed awareness. |
 | Semver bump APIs | [samuelngs/semver](https://github.com/samuelngs/semver), [SemVerProvider](https://github.com/MisterGoodcat/SemVerProvider), [vbump](https://beta.pkg.go.dev/github.com/christle/vbump), [next_semver](https://docs.rs/crate/next_semver/1.0.0), [bump-api](https://hub.docker.com/r/saidsef/bump-api) | Mostly small or stale personal projects. No multi-tenancy, no OIDC. |
-| Git-derived versioning | [GitVersion](https://gitversion.net/docs/), Nerdbank.GitVersioning, MinVer, semantic-release | Versions are tied to one repo's history. No cross-repo ownership. Shallow clones and concurrent tags are problematic. |
+| Git-derived versioning | [GitVersion](https://gitversion.net/docs/), Nerdbank.GitVersioning, MinVer, semantic-release | Derive a version from tags, but nothing stops two concurrent builds from tagging the same one: no lease or reservation, no re-run that gets its version back, no ecosystem-neutral numbering, no name ownership. (Versioneer reads one repository's tags too, and needs the full history for stable builds.) |
 
-**An honest alternative:** SPP already tags `v.X.Y.Z` on stable builds. For a package built from one repo, reading the
-latest tag would also avoid indexing latency. Versioneer is worth building for: ecosystem-neutral versioning, packages
-versioned from several repos or pipelines, name ownership, atomic allocation under concurrent builds, and auditing.
+**The honest alternative won:** SPP already tags `v.X.Y.Z` on stable builds, and reading the tags avoids indexing
+latency. Tags alone don't stop two concurrent builds from computing the same version, or a build from analysing its
+changes against a release base that moves before it reserves; the lease and create-only pending markers do (ADR 0024).
+What Versioneer adds on top of tags: ecosystem-neutral numbering (`vnr`), one stable build at a time per package,
+re-runs that get their version back, name ownership with trusted publishing, and auditing.
 
 ## 3. Versioning model
 
-### 3.1 A counter that only goes up and may have gaps **(decided)**
+### 3.1 Versions only go up; stable builds reserve them **(decided, ADR 0022, ADR 0024)**
 
 In SPP's `PackageVersioner`, prerelease versions never consume a number. `AutomaticLatestPatch` reads the latest
 *stable* `Major.Minor.*` and adds 1. The prerelease is made unique by the `u{DateTime}-{Stage}-{Postfix}` suffix. Only
-**stable** builds take a number from a counter.
+**stable** builds take a number.
 
-Versioneer hands out a stable version and forgets about it. There are **no leases, no commit, no abort, no expiry, and
-no callback from the build**. If a build fails after getting `1.2.5`, then `1.2.5` is a permanent gap and the next build
-gets `1.2.6`.
+The first design handed out stable versions with no leases and no callback from the build. Replaced: ADR 0022 added
+the lease, and ADR 0024 moved the store into git. A stable build now:
+
+1. takes the package's lease and finds its release base A (`vnr prepare`);
+2. runs the version analysis against A (`sva --since`);
+3. numbers its version locally, reserves it with a create-only push of a pending marker, and releases the lease
+   (`vnr conclude`);
+4. after the publish, turns the marker into the release tag, or deletes it when nothing was published
+   (`vnr complete`).
 
 | Situation | Result |
 |---|---|
-| Two stable builds run at the same time | They get `1.2.5` and `1.2.6`. Nothing blocks. |
-| A build fails, is cancelled or crashes | Its number becomes a gap. No cleanup is needed. |
-| A build script behaves badly | Nothing to clean up, nothing locked. |
+| Two stable builds run at the same time | The second waits for the lease (first come, first served), then numbers above the first's marker. |
+| The build or the tests fail, so the publish is skipped | `vnr complete` deletes the run's marker; the number is free again. |
+| The publish fails, or the job is cancelled | The marker stays, so a re-run of the run publishes the same version (§3.4). A new run numbers above it. |
+| A job crashes while it holds the lease | The lease lapses 120 s after its last renewal. Nothing else to clean up. |
 | The job is re-run | It gets the **same** version back (§3.4). |
 
-### 3.2 Versioning schemes and what the client sends **(decided, ADR 0010)**
+### 3.2 Versioning schemes **(decided, ADR 0010; read from `versioneer.yml` since ADR 0024)**
 
 Each package has a **versioning scheme**. It fixes the shape of the version, what a *line* is (the part of the
-version the counter runs inside) and which operations exist. The client doesn't send SPP's `mode`.
+version the counter runs inside) and which operations exist.
 
-| Scheme | Base the client sends | Line | Result | Bumps |
-|---|---|---|---|---|
-| `three-part` | `1.2`, or nothing (current line). A patch number, if sent, is ignored, as in SPP. | `1.2` | `1.2.<latest+1>` | `minor`, `major` |
-| `four-part` (nuget only) | `1.2.3`, or nothing | `1.2.3` | `1.2.3.<latest+1>` | `patch`, `minor`, `major` |
-| `calendar:<pattern>`, e.g. `calendar:YYYY.MM.N` | nothing | the period, e.g. `2026.11`, from the database clock in UTC | `2026.11.<latest+1>`, from `0` in a new period | none |
+| Scheme | Line | Result | Bumps |
+|---|---|---|---|
+| `three-part` | `1.2` | `1.2.<latest+1>` | `minor`, `major` (`patch` counts as none) |
+| `four-part` (nuget only) | `1.2.3` | `1.2.3.<latest+1>` | `patch`, `minor`, `major` |
+| `calendar:<pattern>`, e.g. `calendar:YYYY.MM.N` | the period, e.g. `2026.11`, from the runner's clock in UTC | `2026.11.<latest+1>`, from `0` in a new period | none |
 
 - Calendar patterns are dot-separated date parts (`YYYY`, `YY`, `MM`, `DD`, `MMDD`), coarse to fine, ending in `N`.
-  Numbers are never zero-padded. The scheme is checked against the ecosystem when it is set: `semver`, npm and Cargo
-  allow only three parts.
-- The scheme is set once: in the package settings, in `versioneer.yml`, from a default on the claim, or by the first
-  `next` request that sends `scheme`. Without one the request fails (`400 SchemeRequired`). Later requests may send
-  `scheme` as a check (`409 SchemeMismatch`). Changing it is a maintainer action, and the new scheme must continue
-  above every existing version.
+  Numbers are never zero-padded. `semver`, npm and Cargo allow only three parts.
+- `vnr` takes the scheme from `scheme` in `versioneer.yml` (default `three-part`); `vnr conclude --scheme` overrides it.
+  The server stores no scheme (ADR 0025).
 - Internally `three-part` and `four-part` are SPP's `AutomaticLatestPatch` and `AutomaticLatestRevision`, so
   `VersionCalculator` and the SPP test vectors are unchanged.
 - NuGet writes a zero revision as three parts: the first `four-part` version in line `1.2.3` is `1.2.3` (= `1.2.3.0`).
 
-SPP's other modes take nothing from the counter, so they **stay on the client** (ADR 0010):
+SPP's other modes take no number, so they **stay on the client** (ADR 0010):
 
 | SPP option | Where it is computed |
 |---|---|
-| `NoChange`, `AlwaysIncrementPatch`, `versionFormat` | Locally in SPP or `vnr`, which uses the server's `Versioneer.Domain` code |
-| `IncrementPatchIfStableExistForPrerelease` | Locally; the "exists" check uses `GET …/versions/{version}` |
-| `forceVersion` | Locally, then recorded with `POST …/versions:record` so the counter counts it at once |
+| `NoChange`, `AlwaysIncrementPatch`, `versionFormat` | Locally in SPP, as today |
+| `IncrementPatchIfStableExistForPrerelease` | Locally in SPP; it also counts release tags and pending markers |
+| `forceVersion` | `vnr conclude --force-version` reserves it under the lease like any stable version (ADR 0020, ADR 0024) |
 
-The counter rule:
+The counter rule (`ReleaseNumbering`, §5.3):
 
 ```
-latest(line) = max( allocated stable versions in the line,
-                    stable versions observed in the expected feeds (§4) )
-stable       = latest + 1                  (or the base as-is when the line is empty, matching SPP;
-                                             0 in a new calendar period)
-prerelease   = latest + 1 with the -u{DateTime}-{Stage}[-{Postfix}] suffix. It is not recorded as an allocation.
+taken      = every release tag and pending marker that matches tagPattern, merged into HEAD or not
+A          = the highest taken version on HEAD's history (the release base)
+stable     = the next number in the target line above every taken version in it (the bump applies to A, §3.3);
+             without A: the base as-is (--base or base in versioneer.yml); 0 in a new calendar period
+prerelease = the same number with the -u{DateTime}-{Stage}[-{Postfix}] suffix from the runner's UTC clock;
+             never reserved
 ```
 
-- **Patch steps (ADR 0023).** A `three-part` package may count its ordinary patches in steps of 10 or 100 (the package
-  setting `patchStep`, default 1): `latest + 1` becomes the boundary after the latest, `(latest.patch / step + 1) *
-  step`, so 1.3.0, 1.3.10, 1.3.20, and the patches in between (1.3.11 to 1.3.19) are the room for hotfixes of the
-  release below them. With step 1 the boundary is `latest + 1`, as above. A hotfix, made under a lease marked as one by
-  `vnr prepare`, is the release base's patch + 1 and is refused when its room already holds a stable version or is
-  full. Calendar and `four-part` schemes count in ones. A hotfix is only looked for on a stage's hotfix branches (the
-  `Hotfix` group of its pattern) unless `--hotfix` says otherwise, and a prerelease on a hotfix branch previews the
-  base's patch + 1 with its label (`versions:next` with `hotfixBase`, no lease; 2026-12-19).
+- **Patch steps (ADR 0023, ADR 0024).** A `three-part` package may count its ordinary patches in steps of 10 or 100
+  (`patchStep` in `versioneer.yml`, default 1): the next ordinary patch is the boundary after the latest, `(patch /
+  step + 1) * step`, so 1.3.0, 1.3.10, 1.3.20, and 1.3.11 to 1.3.19 are the room for hotfixes of 1.3.10. A hotfix is
+  A's patch + 1 and is refused when its room already holds a stable version (`HotfixRoomTaken`) or is full
+  (`HotfixRoomFull`). A hotfix is only looked for on a stage's hotfix branches (the `Hotfix` group of its pattern)
+  unless `--hotfix` says otherwise; `vnr prepare` decides it under the lease and `vnr conclude --hotfix` takes its
+  `{Hotfix}`. A prerelease on a hotfix branch previews A's patch + 1, numbered locally like any prerelease.
+- Prereleases build on the taken versions, so `1.2.7-u…-dev` matches the stable version that comes next (`1.2.7`).
+- A version pushed to a feed by hand, without a release tag, isn't seen. Tag it (`v.1.2.9`) and it counts.
 
-- Prereleases build on the last *allocated* stable version, so `1.2.7-u…-dev` matches the stable version that comes
-  next (`1.2.7`).
-- Versions observed in the feeds raise the counter. If someone pushes `1.2.9` by hand, Versioneer won't hand out a
-  duplicate afterwards.
+### 3.3 Bump and the release base **(decided, ADR 0022, ADR 0024)**
 
-### 3.3 Bump and the server-stored current line **(decided)**
+The server-stored current line of ADR 0002 is replaced (ADR 0024): the line is the line of the release base A, the
+highest release tag or marker on HEAD's history. A bump is `none` (the default), `minor` or `major`, applied to A;
+`four-part` also allows `patch`, and on `three-part` `patch` counts as none. Calendar schemes have no bump: the line
+moves with the date.
 
-Each package has a **current line** stored in Versioneer, e.g. `1.2`. It is set by the import or by the first stable
-allocation. The client can then **leave out the base**, and can ask for a new line with a separate **`bump`** setting:
-`none` (the default), `minor` or `major`; `four-part` also allows `patch` (§3.2). The bump is kept separate from the
-scheme: the scheme says how numbers are counted *inside* a line, and the bump says whether to *start a new* line.
-Calendar schemes have neither a base nor a bump: the line moves with the date.
-
-| Request | Effect |
+| Build | Result |
 |---|---|
-| No base, `bump: none` | Use the current line: `1.2.<latest+1>` |
-| `bump: minor` | Move the line to `1.3` and return `1.3.0` |
-| `bump: major` | Move the line to `2.0` and return `2.0.0` |
-| Base above the current line (someone raised the csproj version) | Use it and move the line up |
-| Base below the current line (a hotfix on `release/1.2` while the line is at `2.0`) | Use it; the line stays where it is. Maintenance branches keep working. |
-| Any prerelease, including a prerelease with a bump | Computed as a preview (`2.0.0-u…-dev`). **Never moves the line.** |
+| `bump: none` | A's line: `1.2.<latest+1>` |
+| `bump: minor` / `major` | A's next minor or major: `1.3.0`, `2.0.0` |
+| A in an older line (18.0.4 while main is at 19.x) | 18.0.5: maintenance branches keep working |
+| The target line holds a taken version above A (an older commit built after a newer release, or another run's marker this history doesn't contain) | Stable: refused, `OutOfOrder` |
+| No A, no release anywhere | The base as-is: the first version needs `--base` or `base` in `versioneer.yml`. With A, `base` isn't used. |
+| No A, but releases on other histories | Stable: refused; a prerelease numbers from the base and logs it |
+| Any prerelease, also with a bump | Numbered the same way as a preview (`2.0.0-u…-dev`). Never reserved, never refused for order. |
 
-Two safeguards:
 - **A bump is a one-off request, not workflow config.** If `bump: major` sat in the workflow, every release build would
-  bump the major. The client takes the bump from the current run instead:
-  - a commit-message regex, like SPP's build promotion (`=> release`), e.g. `=> major`;
-  - a manual workflow input;
-  - or `vnr next --bump major`.
-- **Retried bumps don't bump twice.** If nothing in the current line has been seen on a feed yet, a repeated bump of
-  the same kind continues that line. A failed `2.0.0` followed by another `bump: major` gives `2.0.1`, not `3.0.0`.
-  This feed rule has no time limit, so it only applies once the expected feeds have seen the package: at least one
-  stable version of it on one of its expected feeds (ADR 0017). For packages without an expected feed, and for those
-  whose expected feeds haven't seen a stable version of them yet, a repeated bump within 24 hours of the last one is
-  treated the same way, and one after 24 hours bumps again.
+  bump the major. The bump comes from the current run: the version analysis (`vnr conclude --analysis`, sva's result
+  file: its `bump`; a missing file is no bump, `bumpAllowed: false` fails), `--bump`, or, without either, a
+  commit-message regex (`=> major`) or a workflow input named in `versioneer.yml`. A calendar scheme ignores a bump
+  from `--analysis`.
+- **Retried bumps don't bump twice.** Replaced (ADR 0024): the feed rule and the 24-hour window are gone with the
+  server's line. A re-run reuses its reserved version (§3.4), and a skipped publish deletes the marker, so a new run
+  bumps from the same A again. A marker kept after a failed publish counts like a release: on the history, it is A.
+- **The lease** keeps A fixed from finding it to reserving the version: one stable build at a time per package, first
+  come, first served. It lapses 120 s after its last renewal (the lease keeper renews it every 15 s) and ends at its
+  hold time (`--lease-time`, default 15 minutes, at most an hour). `vnr conclude` renews it right before the
+  reservation and needs it to last another 60 s (the fence); the create-only push refuses a taken version anyway.
+- ADR 0021's watermark, `StaleBase` and the release list stored on the server are retired; so is the base stored on
+  the lease (ADR 0024).
 
-Edge cases, settled while writing `Spec/bump-vectors.json` (ADR 0002):
-- A bump applies to the current line, not to a lower base sent by the client.
-- A package with no line yet needs a base for its first request.
-- A bump the scheme doesn't have is rejected: `patch` in `three-part`, any bump in a calendar scheme
-  (`409 OperationNotSupportedForScheme`, ADR 0010).
+### 3.4 Same version on re-runs **(decided, ADR 0024)**
 
-Settled while building Phase 1 (ADR 0009):
-- ~~Fixed modes have no line and their versions aren't recorded.~~ Superseded by ADR 0010: those modes are computed on
-  the client, and a forced version is recorded with `versions:record`.
-- The 24-hour window for a retried bump without a feed counts from the bump that moved the line.
-- A computed version that isn't valid in the package's ecosystem is rejected (`422 InvalidVersion`), e.g. SPP's
-  unsanitized postfix in a prerelease format.
+A run is `<host>/<repository>/<run id>` with an attempt, from the CI system (GitHub, GitLab, Azure Pipelines, Buildkite,
+CircleCI, Jenkins) or from `--run` and `--run-attempt`. The marker and the release tag carry it as trailers
+(`Versioneer-Run`, `Versioneer-Run-Attempt`). The server's allocation key `(package, run identity)` (ADR 0009) is gone
+(ADR 0025); the lease recognises a run by its token's run, so the same run gets its live lease back.
 
-The release base comes from Versioneer, not from tags (ADR 0021, ADR 0022): every stable version stores the commit it
-was built from (the client's `commit`, which must match the OIDC token's `sha`), and
-`GET …/versions?stable=true&withCommit=true` lists the releases with their commits. A stable build holds the package's
-lease while it finds its release base A (the highest stable version on HEAD's history, `vnr prepare`), runs the
-version analysis against A, and allocates with the lease (`vnr conclude`): the bump applies to A, without the
-retried-bump rule, and a stable allocation above A in the target's `major.minor` fails with `409 OutOfOrder`. Leases
-are first come, first served; a held lease lapses 120 s after its last renewal and ends at its hold time. Stable
-allocations without a lease wait (`409 LeaseHeld`) while another run holds one. ADR 0021's watermark and `StaleBase`
-are retired.
-
-### 3.4 Same version on re-runs
-
-An allocation is keyed on `(package, run identity)` (ADR 0009). The run identity comes from the OIDC token (e.g.
-GitHub `repository_id` + `run_id`), or from the run ID the client sends with a deploy key. Not keyed on the line: a
-re-run of a bump must get the bumped version back even if the line has moved again since.
-
-- A re-run of the same CI run gets the same version back.
-- If the first attempt had already pushed before failing, the re-run's push hits a duplicate. That is handled by
-  `--skip-duplicate` / `SppSkipDuplicate=true`.
-- A *new* run gets a new number.
+- A re-run of the same run, whatever the attempt, finds its trailer and gets the same version back (`{ReusedVersion}`
+  from `vnr prepare`, `{Reused}` from `vnr conclude`) and pushes nothing. The commit must be the same.
+- If the first attempt had published, the re-run's push hits a duplicate, which `--skip-duplicate` /
+  `SppSkipDuplicate=true` handles; `vnr complete` finds the tag and changes nothing.
+- A *new* run gets a new number. CircleCI's "rerun workflow" and a Jenkins rebuild get new run IDs; pass a `--run`
+  that stays the same across re-runs there.
+- Without a run identity `vnr` warns, writes no run trailers and can't reuse a version.
 
 ### 3.5 Other rules
 
-- **Rate limit:** a per-line limit (per period, for calendar schemes) (default 60 stable allocations per hour) stops a looping pipeline from turning
-  `1.2.5` into `1.2.900`. It is counted in the database inside the allocation transaction, so it holds across all
-  server instances (§12.1).
-- **Prerelease uniqueness:** `{DateTime}` comes from the **database clock**, not the clock of whichever server instance
-  handles the request. The last prerelease timestamp is stored for each line. If two prerelease requests in one line
-  produce the same string within one second, the second one is pushed forward by a second. The last timestamp is
-  stored per package, so prerelease requests also briefly lock the package row.
-- **Publish order:** concurrent stable builds may publish `1.2.6` before `1.2.5`. "Latest" still resolves correctly.
-  Workflows that care can keep a `concurrency:` group, which no longer has to wait for indexing.
+- **Rate limit:** there is no limit per line; the server's went with its allocation (ADR 0025). The lease lets one stable
+  build in at a time, and git push rights decide who may reserve.
+- **Prerelease uniqueness:** `{DateTime}` comes from the runner's clock in UTC, not the database's. Two runs of a line
+  in the same second get the same label, and clock skew between runners can sort a later build first (ADR 0024 R3).
+- **Publish order:** concurrent stable builds take turns for the lease but may publish in any order. "Latest" still
+  resolves correctly. Workflows that care can keep a `concurrency:` group, which no longer has to wait for indexing.
 
-## 4. Expected feeds **(decided)**
+## 4. Expected feeds **(removed, ADR 0024, ADR 0025)**
 
-Builds never report back. Instead, a package can list the **feeds its versions are expected to be pushed to**, per
-stage. Versioneer watches them in the background. **Feeds are not needed for correctness**: the counter comes from the
-database. Feeds provide:
+Expected feeds (ADR 0003, ADR 0017), the feed watcher and import (ADR 0011, ADR 0016) were built in Phase 5 to keep
+the server's counter right: versions pushed outside Versioneer raised it, and the `seen`/`gap` status made retried
+bumps safe. With the tags as the store none of that is needed: a version counts when its release tag or marker exists,
+re-runs are found by their trailers, and nothing needs to wait for a feed. `vnr record` and `vnr import` went with step
+1 of the tag store, the rest with step 3 (§15): the stored versions, expected feeds, the watcher with its job table,
+`versions:import` and `vnr feeds`. Taking the first lease of a package reads no feed any more.
 
-1. **Seen/gap status** of each allocated version, for the history, the UI and `vnr await`.
-2. **Versions pushed outside Versioneer**, which raise the counter (§3.2).
-3. **Safe re-bumps** (§3.3).
+### 4.1 Feed sources per package manager **(removed, ADR 0025)**
 
-```yaml
-package: nuget/Sundew.Packaging.Publish
-expectedFeeds:
-  - { type: nuget-v3, url: https://api.nuget.org/v3/index.json, stages: [production, integration] }
-  - { type: nuget-v3, url: https://www.myget.org/F/sundew-dev/api/v3/index.json, stages: [development] }
-  # other packages, e.g.:  { type: npm, url: https://registry.npmjs.org, name: "@acme/tool" }
-  #                        { type: cargo-sparse, url: https://index.crates.io }
-coVersionedIds: [Sundew.Packaging.Tool, PaketLocalUpdate]
-```
+Built in Phase 5 (`Versioneer.Feeds`: `nuget-v3`, `npm` and `cargo-sparse`, with an allow-list and SSRF guard for
+server-side fetching; ADR 0011, ADR 0016) for import and watching, with read-only credentials for private feeds on
+self-hosted instances (ADR 0018). The server and the numbering read no feed any more, so the library, the credentials and
+`vnr feed-credentials` are removed (Kim, 2026-12-20).
 
-- **How it watches:** after a stable allocation, Versioneer checks the feed with backoff: 1 min, 5 min, 15 min, 1 h,
-  6 h, 24 h. If the version still isn't there, it is marked as a `gap`; it changes to `seen` if it shows up later. A
-  daily sync of each package's version list catches versions pushed outside Versioneer.
-- **Sources:** each feed has a source type (§4.1), which says how its versions are listed.
-- **Public feeds only on the public instance**, from an allow-list of registries (§4.1). A package on a private feed
-  shows its seen/gap status as `unknown`, which is harmless. A self-hosted instance may also store **read-only**
-  credentials for internal feeds.
-- **Importing existing versions** of public packages is done by the server when the package is created. Anything
-  else is imported by the client: `vnr import` runs where the feed credentials already are, and uploads only the
-  version list.
-
-### 4.1 Feed sources per package manager **(decided, ADR 0011)**
-
-A feed source is one adapter per registry protocol that lists the versions of one name. Import and watching use the
-same adapter, and the server and `vnr` share the code (`Versioneer.Feeds`).
-
-| Source | Registries | Lists | Counts as taken | For ecosystems |
-|---|---|---|---|---|
-| `nuget-v3` | nuget.org, Azure Artifacts, GitHub Packages, MyGet, BaGet | flat container `{id}/index.json` | unlisted versions | `nuget` |
-| `npm` | npmjs, GitHub Packages, Azure Artifacts, Verdaccio | the full packument: `versions` and `time` | unpublished versions (still in `time`; npm never allows them again) | `npm`, `semver` |
-| `cargo-sparse` | crates.io, alternative registries (`sparse+https://…`) | the sparse index file for the name | yanked versions | `cargo`, `semver` |
-| `pypi-simple` (later) | PyPI, devpi, Artifactory | the JSON Simple API (PEP 691) with PEP 700's `versions` | yanked releases | `pypi` |
-| `maven` (later) | Maven Central, Nexus, Artifactory | `maven-metadata.xml` for `groupId:artifactId` | everything listed | `semver` |
-| `oci` (later) | Docker Hub, GHCR, ACR | `/v2/{name}/tags/list`, paged | tags that parse as versions | `semver` |
-| `git` (`vnr` only) | any remote | `git ls-remote --tags` with a tag format, e.g. `v{Version}` or SPP's `v.{Version}` | every matching tag | all |
-| `file` (`vnr` only) | a local file | one version per line, or JSON | everything listed | all |
-
-- **Everything the registry won't accept again is imported**, not only listed versions. Prereleases are imported for
-  the history; only stable versions raise the counter (§3.2). Deleted versions a registry no longer lists can't be
-  seen; reusing one fails at push, which gaps already tolerate (§3.1).
-- **Versions are parsed by the package's ecosystem.** Ones that don't parse are skipped and reported, never fatal.
-  Versions outside the package's scheme are kept: they belong to no line, but count for `VersionExists` and for
-  changing the scheme (§3.2).
-- **The source name defaults to the package name** and can be set, e.g. a `semver/my-tool` package that imports from
-  npm `@acme/my-tool` and crates.io `my-tool`.
-- **The current line** is set from the highest imported stable version when the package has a scheme but no line.
-  Import never sets the scheme; it returns a `suggestedScheme` (`four-part` if four-part versions were seen, else
-  `three-part`).
-- **Server-side fetching is allow-listed.** The public instance fetches only from public registries: nuget.org, npmjs,
-  crates.io, and PyPI, Maven Central, Docker Hub and GHCR once their sources exist. No redirects off the list, no
-  private addresses, size and time limits. Self-hosted instances configure their own list.
-
-```powershell
-vnr import -p nuget/Sundew.Base --from nuget-v3                                       # nuget.org when no URL is given
-```
-
-```powershell
-vnr import -p semver/acme-tool --from npm:https://npm.pkg.github.com --name @acme/tool --dry-run
-vnr import -p semver/acme-tool --from cargo-sparse --fetch-on-server                   # the server reads crates.io
-```
-
-```powershell
-vnr import -p semver/acme-tool --from git:origin --tag-format "v{Version}"                # Phase 3: git and file
-```
+An existing package's history now comes in as tags: SPP's `v.X.Y.Z` tags already match the default `tagPattern`;
+other histories get tags with `vnr tag create`.
 
 ## 5. Domain model
 
@@ -279,64 +240,77 @@ vnr import -p semver/acme-tool --from git:origin --tag-format "v{Version}"      
   may have **verified domains** (§6.3).
 - **Identity**: a sign-in method linked to a user (GitHub, Microsoft, Google, GitLab, or a self-host OIDC provider).
   One user can link several. Linking only happens explicitly while signed in, **never automatically by matching email**.
-- **Name claim**: `(ecosystem, pattern)` owned by an account. Created implicitly with the first trust policy or deploy
-  key for that name (§6). May set a default scheme for new packages.
-- **Package**: `(ecosystem, name)` under a claim. Settings: scheme (§3.2), current line, expected feeds, co-versioned IDs, rate
-  limit. Packages are created automatically on the first `next` request under a claim.
+- **Name claim**: `(ecosystem, pattern)` owned by an account. Created implicitly with the first trust policy for that
+  name (§6), or by the admin.
+- **Package**: `(ecosystem, name)` under a claim; the unit the lease serializes. The first lease creates its row, with
+  the caller's account. It has no settings: the scheme and the patch step are in `versioneer.yml` (ADR 0025).
   - *Co-versioned IDs*: SPP/spt workflows version one "versioning project" and apply that version to every package in
-    the solution via `GlobalVersion`. The package carries those sibling IDs. They are protected by the same claim and
-    included in feed watching.
-- **Allocation**: package, line, version, full version, stage, bump, run identity, actor (policy or deploy key), CI run
-  URL, created at, feed status (`allocated` / `seen` / `gap` / `unknown`).
-- **Observation**: package ID, version, feed, state (`listed` / `unlisted` / `yanked` / `unpublished`), published at
-  (when the registry gives it), first seen at.
-- **Trust policy, deploy key**: see §7.
-- **Audit event**: allocations, line changes, configuration changes, sign-ins.
+    the solution via `GlobalVersion`. The package carries those sibling IDs, protected by the same claim.
+- **Lease** (ADR 0022): package, stage, commit, run identity, state (`waiting`, `held`, `ended`), position, fence,
+  expiry, hold time, end reason (`released`, `expired`, `abandoned`, `dropped`).
+- **Release tag and pending marker** (in git, not on the server; ADR 0024): `<tag prefix><version>` in `refs/tags/`,
+  and an annotated tag object at `<marker prefix><tag name>` (`refs/versioneer/pending/v.1.3.20`), with the trailers
+  `Versioneer-Run`, `Versioneer-Run-Attempt`, `Versioneer-Base`, `Versioneer-Stage` and `Versioneer-Bump`.
+- **Trust policy**: see §7. Deploy keys, and the allocations and observations of the first design, are gone (ADR 0025).
+- **Audit event**: configuration changes (accounts, claims, trust policies and pinned IDs) and the creation of a package
+  by its first lease. Events of removed features (deploy keys, package settings, feeds, imports) stay readable. Sign-ins
+  come with Phase 7. Leases aren't audited; auditing them would be new work.
 
 ### 5.2 Ecosystems
 
-Each ecosystem plugs in a version parser and validator, name normalization, the feed sources it accepts (§4.1), and a manifest writer (§10).
-It also says which schemes it accepts (§3.2): `nuget` accepts all of them; `semver`, `cargo` and `npm` only
-three-part versions (`three-part`, and calendar patterns with three parts).
+Each ecosystem plugs in a version parser and validator, name normalization and a manifest writer (§10). It also says
+which schemes it accepts (§3.2): `nuget` accepts all of them; `semver`, `cargo` and `npm` only three-part versions
+(`three-part`, and calendar patterns with three parts).
 
-| Ecosystem | Names | Versions | Feed sources (§4.1) |
-|---|---|---|---|
-| `nuget` (v1) | case-insensitive | NuGet.Versioning: 4-part revision, SemVer 2 | `nuget-v3`, `git`, `file` |
-| `semver` (v1, generic) | case-sensitive | strict SemVer 2.0 | `npm`, `cargo-sparse`, `git`, `file`; later `maven`, `oci` |
-| `cargo` (v1.x) | crates.io rules (`-` and `_` count as the same) | SemVer 2 | `cargo-sparse`, `git`, `file` |
-| `npm` (v1.x) | lowercase, `@scope/name` | SemVer 2 | `npm`, `git`, `file` |
-| `pypi` (later) | PEP 503 | PEP 440 (different prerelease format, e.g. `1.2.5.dev20261124`) | `pypi-simple`, `git`, `file` |
+| Ecosystem | Names | Versions |
+|---|---|---|
+| `nuget` (v1) | case-insensitive | NuGet.Versioning: 4-part revision, SemVer 2 |
+| `semver` (v1, generic) | case-sensitive | strict SemVer 2.0 |
+| `cargo` (v1.x) | crates.io rules (`-` and `_` count as the same) | SemVer 2 |
+| `npm` (v1.x) | lowercase, `@scope/name` | SemVer 2 |
+| `pypi` (later) | PEP 503 | PEP 440 (different prerelease format, e.g. `1.2.5.dev20261124`) |
 
-### 5.3 Versioning logic is copied, with shared test cases **(decided)**
+### 5.3 Versioning logic lives in `Versioneer.Domain`, used by `vnr` **(decided; the shared numbering is ADR 0024 C1)**
 
 SPP's formatting and mode logic (`PackageVersioner`, `NamedFormatString` formats) is **re-implemented in
-`Versioneer.Domain`**, used by the server and by `vnr` (which computes the modes that skip the counter, §3.2),
-not shared as a library. The server is now .NET too, but SPP targets `netstandard2.0`, depends on NuGet.Protocol and
-Sundew.Base, and isn't AOT-annotated, so a copy is still simpler than a shared package. SPP keeps its own copy for
-offline local builds (§11).
+`Versioneer.Domain`** (`VersionCalculator`), not shared with SPP as a library: SPP targets `netstandard2.0`, depends on
+NuGet.Protocol and Sundew.Base, and isn't AOT-annotated. SPP keeps its own copy for local builds (§10.4).
 
-To keep both producing the same versions there are two test-case files in
-`Source/Versioneer.Development.Testing/Spec/`, run by both the server's and SPP's tests:
-- **`Spec/test-vectors.json`** is **generated from SPP's actual code** by `Versioneer.Development.SppVectorGenerator`. It covers every
-  mode, prerelease and metadata format, prefix and postfix, force and format versions. Regenerate it when SPP changes.
-- **`Spec/bump-vectors.json`** is written by hand, because SPP has no bump. It covers the line and bump rules in §3.3.
+The numbering rules moved into `Versioneer.Domain` too (ADR 0024 decision 14), and `vnr` numbers with them, with the
+taken versions from git:
+- `ReleaseRules`: in order, hotfix, hotfix room, hotfix preview, no release on the history. The ways out the messages
+  suggest are a parameter (`ReleaseRemedies`, by default `.Client`: "set patchStep in versioneer.yml").
+- `ReleaseNumbering.Next`: forced version, calendar, hotfix, ordinary, no A.
+- The server numbers nothing: its `NextVersionService` is gone (ADR 0025).
+
+To keep everything producing the same versions there are two test-case files in
+`Source/Versioneer.Development.Testing/Spec/`:
+- **`Spec/test-vectors.json`** is **generated from SPP's actual code** by `Versioneer.Development.SppVectorGenerator`.
+  It covers every mode, prerelease and metadata format, prefix and postfix, force and format versions. Regenerate it
+  when SPP changes.
+- **`Spec/bump-vectors.json`** is written by hand, because SPP has no schemes and no out-of-order rule. Every request runs through `ReleaseNumbering`
+  (`ReleaseNumberingVectorTests`): `release-base/*`, `patch-step/*` and `calendar/*`. The cases only the server's
+  allocation ran (current line, retried bumps) are deleted.
+
+SPP's tests run copies of both files, so a change of SPP's numbering fails there; the cases where SPP is meant to differ
+are listed in its `VersionFacadeBumpVectorTests`.
 
 Supported formats: `{Stage} {DateTime} {DateTimeValue} {Prefix} {Postfix} {Metadata} {Parameter}`.
 
 ### 5.4 Stage matching stays on the client
 
-Regex stage matching contains feed URLs and push secrets, so it stays in the CI tool. The client sends only the
-*result*: `stage`, `isStable`, the format strings, prefix, postfix, metadata, parameter and bump.
-When spt matched the stage already (`spt stage --stage-file`), `vnr next --stage-file` reads that result instead
-of matching again; `versioneer.yml` still supplies the stage's formats (ADR 0019).
-`vnr next --force-version` records a forced version on a stable stage like `vnr record` (ADR 0020).
+Regex stage matching contains feed URLs and push secrets, so it stays in the CI tool. `vnr prepare` and
+`vnr conclude` find the stage the same way: from spt's stage file (`--stage-file`, ADR 0019), or by matching the git ref
+(`-r`/`--ref`; default the CI system's ref, else git's current branch) against the stages in `versioneer.yml`, or from
+`-s`/`--stage`; there is one way to give it, never both. The stage file or `--stage` named `none`, with no stage of
+that name in `versioneer.yml`, is the built-in stage `none`: always a prerelease, `[Prefix-]u{DateTime}-none[-Postfix]`
+(ADR 0024 decision 12).
 
 ## 6. Names: claims and protected names
 
 ### 6.1 Claims are created with trust policies **(decided)**
 
-There is no separate "claim a name" step. Creating a trust policy (§7.1) or a deploy key (§7.2) for a name or prefix
-claims it for the account. The claim fails if it conflicts with the rules below.
+There is no separate "claim a name" step. Creating a trust policy (§7.1) for a name or prefix claims it for the account. The claim fails if it conflicts with the rules below.
 
 ### 6.2 Patterns and conflict rules
 
@@ -414,15 +388,19 @@ in the list may name GitHub organizations as well as, or instead of, domains:
 
 ## 7. Security: trusted publishing first **(decided)**
 
-No static API keys. Every non-human caller gets a token lasting at most 15 minutes from one exchange endpoint. That
-endpoint accepts either an **OIDC token** (primary) or an assertion signed with a **deploy key** (fallback). **No
-GitHub App is needed (decided)**: GitHub issues OIDC tokens to any workflow with `id-token: write`, and Versioneer
-verifies them against GitHub's public signing keys.
+No static API keys. Every non-human caller gets a token lasting at most 15 minutes from one exchange endpoint. A CI job
+sends its **OIDC token**; the bootstrap admin sends an assertion signed with the **admin key** (§7.2). **No GitHub App
+is needed (decided)**: GitHub issues OIDC tokens to any workflow with `id-token: write`, and Versioneer verifies them
+against GitHub's public signing keys. The fallback for CI without OIDC, deploy keys, is removed (ADR 0025).
+
+The server guards only the lease: taking it needs a CI job's workload identity and the `stable` grant. What a build
+reserves and releases is decided by git push rights to `refs/tags/` and the marker prefix; `vnr complete` needs no
+token, and prereleases need none at all.
 
 ```
 POST /v1/auth/token
   grant_type=urn:ietf:params:oauth:grant-type:token-exchange  subject_token=<OIDC JWT>             (RFC 8693)
-  grant_type=client_credentials  client_assertion_type=…:jwt-bearer  client_assertion=<signed JWT>  (RFC 7523)
+  grant_type=client_credentials  client_assertion_type=…:jwt-bearer  client_assertion=<signed JWT>  (RFC 7523, admin)
 → { access_token, expires_in: 900, scope: "nuget/Sundew.Packaging.Publish:stable" }
 ```
 
@@ -451,7 +429,7 @@ issuer the server can't reach. Built in Phase 4 (ADR 0014); Buildkite and Circle
 **Validation:**
 - The signature is checked against the issuer's cached JWKS.
 - `iss` must be one of the configured issuers, and `aud` must be the instance's audience.
-- `exp` and `nbf` are checked, and `jti` is remembered in Postgres until the token expires, so a token can't be
+- `exp` and `nbf` are checked, and `jti` is remembered in the database until the token expires, so a token can't be
   replayed against any server instance.
 
 **Trust policies** are set per package or prefix. Creating one claims the name (§6.1).
@@ -464,12 +442,8 @@ policies:
     match:
       repository: sundews/Sundew.Packaging      # or "sundews/*" for every repo in the org
       workflow: .github/workflows/dotnet.yml
-      ref: ["refs/heads/release/*", "refs/tags/release"]
-    allow: [stable, prerelease, bump]
-  - name: github-branches
-    issuer: github
-    match: { repository: "sundews/*", ref: "refs/heads/*" }
-    allow: [prerelease]
+      ref: ["refs/heads/main", "refs/heads/release/*", "refs/heads/hotfix/*"]   # every ref that builds stable versions
+    allow: [stable]
 ```
 
 **Repository-ID pinning.** Policies store `repository_id` and `owner_id`, so someone who recreates a deleted repo
@@ -478,9 +452,9 @@ token. For `owner/*` patterns, the owner ID is pinned and repo IDs are pinned th
 Until sign-in (Phase 7), `vnr trust apply` looks the IDs up on GitHub's API, a policy file may give them, and IDs
 nobody gave are pinned the first time a token is exchanged (ADR 0014).
 
-`allow` takes `stable`, `prerelease` and `bump`; bumping a line needs `bump` (deploy keys that allow stable versions
-have it too). A policy file for `vnr trust apply -f` holds one `package` and its `policies`, as above, plus an
-optional `account`.
+`allow` takes `stable`, `prerelease` and `bump`. `stable` lets a job take the lease. `prerelease` and `bump` were grants
+for the server's allocation; they are still accepted and stored, but authorize nothing (ADR 0025). A policy file for
+`vnr trust apply -f` holds one `package` and its `policies`, as above, plus an optional `account`.
 
 **How each CI gets a token.** `vnr` detects most of these automatically:
 
@@ -494,29 +468,32 @@ optional `account`.
 | Azure VM/AKS, GCP (e.g. cloud Jenkins) | Managed identity / IMDS, or the GCP metadata `identity?audience=` endpoint | object ID / service-account email. Use a dedicated build agent. |
 | Jenkins | The OpenID Connect Provider plugin, added as a `generic` issuer | mapped claims |
 
-### 7.2 Deploy keys (fallback when no OIDC is available)
+With a fixed token (GitLab's `id_tokens`, Azure DevOps, a generic issuer) the server exchanges it only once: the lease
+keeper renews with `vnr prepare`'s access token, and `vnr conclude` needs a token of its own (ADR 0024 R7).
+
+### 7.2 The admin key, and no deploy keys
+
+**Bootstrap admin (decided, ADR 0012):** `Versioneer:Admin:PublicKey` holds a P-256 public key. The admin signs client
+assertions (RFC 7523) with `kid` = `admin` and gets the scope `admin`; no shared secret is stored. Until sign-in
+(Phase 7) the admin manages accounts, claims and trust policies, reads the audit log, and may read and release any
+lease, but can't take one.
 
 ```powershell
-vnr deploy-key generate --out jenkins-release
-vnr deploy-key add --account sundews --name jenkins-release --public-key jenkins-release.pub --allow stable prerelease --expires 2027-11-25 --allowed-networks 10.20.0.0/16 "nuget/Sundew*"
+vnr key generate --out versioneer-admin
+vnr account create sundews --key-id admin --private-key versioneer-admin.pem
 ```
 
-`add` prints the key ID (`dk_…`). In CI, `VERSIONEER_KEY_ID` holds it and `VERSIONEER_PRIVATE_KEY` the private key
-(PEM text or a file), both as secrets; `vnr` never takes a key's contents on the command line (ADR 0013).
+- `vnr key generate` creates an **ECDSA P-256 key pair; assertions are signed with ES256**. The server also accepts P-256
+  public keys from `ssh-keygen -t ecdsa` and from `openssl`. Why not Ed25519: .NET 11 has no built-in Ed25519 (checked
+  in the Phase 0 spike), Microsoft.IdentityModel doesn't support EdDSA, and Azure Key Vault can't hold Ed25519 keys,
+  which matters for vault signing later. Ed25519 can be added later through a library if users ask for it.
+- `VERSIONEER_KEY_ID` (`admin`) and `VERSIONEER_PRIVATE_KEY` (PEM text or a file) can hold the key instead; `vnr` never
+  takes a key's contents on the command line (ADR 0013). `vnr` signs a 60-second assertion with a unique `jti`.
+- Later: sign through a vault (`--signer azure-keyvault://…`, PKCS#11, TPM) so the private key isn't a file.
 
-- `generate` creates an **ECDSA P-256 key pair; assertions are signed with ES256**. Also accepted: P-256 keys from
-  `ssh-keygen -t ecdsa` and from `openssl`. Why not Ed25519: .NET 11 has no built-in Ed25519 (checked in the Phase 0
-  spike), Microsoft.IdentityModel doesn't support EdDSA, and Azure Key Vault can't hold Ed25519 keys, which matters
-  for vault signing later. Ed25519 can be added later through a library if users ask for it.
-- The server stores **only public keys**. Expiry is mandatory. Several keys can be active at once, so keys can be
-  rotated without downtime.
-- In CI, the private key and key ID are secrets. `vnr` signs a 60-second assertion with a unique `jti`, and includes
-  the run ID and ref from the CI's environment variables.
-- The run identity is the key ID plus the reported run ID. That ID is self-reported, so use **one key per pipeline**.
-- Later: sign through a vault (`--signer azure-keyvault://…`, PKCS#11, TPM) so the private key never sits in CI.
-- **Bootstrap admin (decided, ADR 0012):** `Versioneer:Admin:PublicKey` holds a P-256 public key. The admin signs
-  assertions with `kid` = `admin` like a deploy key, and gets the scope `admin`; no shared secret is stored. Until
-  sign-in (Phase 7) the admin manages accounts, claims, deploy keys and package settings.
+**Deploy keys**, the fallback for CI without OIDC (ADR 0004, ADR 0012), are removed (ADR 0025): they couldn't take the
+lease, and prereleases need no key, so nothing was left for them to do. CI without OIDC tokens (e.g. Jenkins without the
+OpenID Connect plugin) gets no stable version, which is accepted (Kim, 2026-12-20).
 
 ### 7.3 Human sign-in **(decided)**
 
@@ -531,15 +508,16 @@ vnr deploy-key add --account sundews --name jenkins-release --public-key jenkins
 - **Not supported:** Apple and email + password. Passkeys could come later.
 - The CLI uses the OAuth device flow (`vnr login`). Tokens are short-lived with refresh, and are cached in the user
   profile. There are no personal API keys.
-- **Self-host bootstrap:** a one-time admin key (`VERSIONEER__BOOTSTRAP_ADMIN_KEY`) for first setup. Disable it once
-  the OIDC provider is connected.
+- **Self-host bootstrap:** the bootstrap admin's key, `Versioneer:Admin:PublicKey` (§7.2, ADR 0012), for first setup.
+  Remove the setting once the OIDC provider is connected.
 
 ### 7.4 Other protections
 
 - TLS only. Rate limits per identity and per IP.
 - An append-only audit log.
-- Reading versions of public packages is anonymous, like reading a NuGet feed. Private packages need `versions:read`.
-- The server fetches feeds only from an allow-list (§4.1), against SSRF.
+- Versions are read from git, not from the server. The server makes no outgoing requests except for the OIDC issuers'
+  keys.
+- Pushes of `vnr` use `--no-verify` and `--porcelain`; its git calls never prompt (`GIT_TERMINAL_PROMPT=0`).
 - Go through the OWASP API Top 10 before going public.
 - **GDPR:** host the public instance in an EU region. Store minimal personal data (identity, email, audit log), and
   have a data export and deletion flow.
@@ -547,195 +525,180 @@ vnr deploy-key add --account sundews --name jenkins-release --public-key jenkins
 ## 8. Onboarding **(decided: explicit sign-in, no implicit ownership, no GitHub App)**
 
 1. **Sign in** with GitHub, Microsoft, Google or GitLab. This creates the account. Optionally create an organization
-   and verify its domain (§6.3).
-2. **Add a trust policy** for a name or prefix. This claims the name. For GitHub: a policy file (§7.1) and
-   `vnr trust apply -f trust.yml`.
-3. **Optionally set expected feeds.** Default for `nuget`: nuget.org.
-4. **Add `versioneer.yml`** and a `vnr` step to the pipeline (§10). The first run creates the
-   package and imports its existing versions from public feeds. For private feeds, run `vnr import` once.
+   and verify its domain (§6.3). (Until Phase 7 the admin creates the account.)
+2. **Add a trust policy** for a name or prefix that allows `stable`. This claims the name. For GitHub: a policy file
+   (§7.1) and `vnr trust apply -f trust.yml`.
+3. **Bring the releases as tags.** ~~Set expected feeds~~ (superseded, ADR 0024). Releases count when their tags match
+   `tagPattern`; SPP's `v.X.Y.Z` tags already do. Otherwise tag them, or give the first build a `base`.
+4. **Add `versioneer.yml`** and the `vnr` steps to the pipeline (§10, §14), with `contents: write` and
+   `id-token: write`.
 
-## 9. API (v1 sketch)
+## 9. API (v1)
+
+The API since the server shrink (ADR 0025).
 
 ```
-# Versions
-POST /v1/packages/{eco}/{name}/versions:next
-     { scheme?:"three-part", base?:"1.2", bump?:"none|minor|major|patch",
-       stage:"production", isStable:true, prereleaseFormat?, prefix?, postfix?,
-       metadata?, metadataFormat?, parameter? }
-  → 200 { version:"1.2.5", fullVersion:"1.2.5+a1b2c3", line:"1.2", allocated:true, reused:false, lineMoved:false }
-     # scheme is required while the package has none, otherwise a check (409 SchemeMismatch).
-     # base and bump are checked against the scheme (409 OperationNotSupportedForScheme).
-     # ADR 0021/0022: commit? (400 CommitMismatch when it isn't the OIDC token's sha), lease? (the run's held lease:
-     # the bump applies to its release base; 409 LeaseLost, 409 OutOfOrder); the answer adds commit. A stable
-     # request without a lease is 409 LeaseHeld (Retry-After) while another run holds the package's lease.
-POST /v1/packages/{eco}/{name}/versions:record          # a version the client chose (SPP's forceVersion)
-     { version:"1.2.9", metadata?, stage?, commit?, lease? }
-  → 200 { version, fullVersion, line, allocated:true, reused, lineMoved }   # 409 VersionExists, 422 VersionNotInScheme
-
-# Leases (ADR 0022): workload identities only (403 LeaseRequiresWorkload); one held lease per package, FIFO
+# Leases (ADR 0022): taken by workload identities only (403 LeaseRequiresWorkload) with the stable grant; one held lease
+# per package, first come, first served. The first lease creates the package.
 POST   /v1/packages/{eco}/{name}/leases                  { stage, commit?, runId?, runAttempt?, holdSeconds? }
-  → 200 { id, state:"waiting|held|ended", position, fence, expiresAt, holdUntil, endReason, baseSet, baseVersion,
-          baseCommit, allocationId }
+  → 200 { id, state:"waiting|held|ended", position, fence, expiresAt, holdUntil,
+          endReason:"released|expired|abandoned|dropped" }           # 400 CommitMismatch
 GET    /v1/packages/{eco}/{name}/leases/{id}             # poll; keeps it alive; 403 LeaseOwnedByAnotherRun, 404
-PUT    /v1/packages/{eco}/{name}/leases/{id}/base        { baseVersion?, baseCommit? }  # held only; 409 LeaseNotHeld,
-                                                         # 409 LeaseBaseConflict; idempotent for the same base
 POST   /v1/packages/{eco}/{name}/leases/{id}/renew       # 410 LeaseEnded
 DELETE /v1/packages/{eco}/{name}/leases/{id}             # 204, also when ended or unknown
 
-GET  /v1/packages/{eco}/{name}/versions/latest?line=1.2&prerelease=false[&status=seen]
-GET  /v1/packages/{eco}/{name}/versions/{version}       # allocated / seen / gap / unknown
-GET  /v1/packages/{eco}/{name}/versions?status=&stage=&page=
-     # ADR 0021: ?stable=true&withCommit=true&limit= lists the releases by version with commit, seen and allocationId,
-     # plus hasExpectedFeeds.
-GET/PUT /v1/packages/{eco}/{name}/line                  # the current line; PUT requires a maintainer, not for calendar
-POST /v1/packages/{eco}/{name}/versions:import          # maintainer; idempotent (§4.1)
-     { source:{ type:"npm", url:"https://registry.npmjs.org", name?:"@acme/tool" },
-       versions?:[ { version:"1.2.3", state?:"yanked", publishedAt? } ] }     # without versions: server fetches
-  → 200 { imported:12, alreadyKnown:3, skipped:[ { version:"latest", reason:"InvalidVersion" } ],
-          line:"1.4", suggestedScheme:"three-part" }
-POST /v1/packages/{eco}/{name}:sync                     # re-scan public expected feeds now
-
-# Packages, names, trust
-POST/GET/PATCH  /v1/packages/{eco}/{name}                # includes { scheme, bumps:[…], manualLine }; changing
-                                                        # the scheme requires a maintainer (§3.2);
-                                                        # patchStep 1/10/100, three-part only (ADR 0023)
+# Accounts, names, trust
 POST/GET        /v1/accounts                             # admin until Phase 7
-POST/GET        /v1/accounts/{account}/claims            # POST: admin; allowProtected overrides §6.3
-PATCH           /v1/accounts/{account}/claims/{id}       # { defaultScheme }
-POST/GET/DELETE /v1/accounts/{account}/trust-policies   # creates or extends claims (Phase 4)
-POST/GET        /v1/accounts/{account}/deploy-keys      # creates or extends claims
-DELETE          /v1/accounts/{account}/deploy-keys/{id} # revokes
+POST/GET        /v1/accounts/{account}/claims            # POST { pattern, allowProtected }: admin; the latter overrides §6.3
+  → { id, pattern, protectedOverride, createdAt }
+GET/PUT         /v1/accounts/{account}/trust-policies   # PUT: one pattern's policies; creates or extends claims
+DELETE          /v1/accounts/{account}/trust-policies/{name}
 POST/GET/DELETE /v1/accounts/{account}/domains          # DNS TXT verification (Phase 7)
 GET  /v1/audit?target=                                  # admin
-POST /v1/auth/token                                     # §7; OAuth error format
+GET  /v1/info, /v1/oidc/issuers                         # the instance, and the issuers and audience it trusts
+POST /v1/auth/token                                     # §7: a CI job's OIDC token, or the admin key; OAuth error format
 GET  /.well-known/jwks.json                             # the current and next signing key
 GET  /openapi/v1.json
+GET  /health/live, /health/ready
 ```
 
 Other conventions: errors use RFC 9457 problem+json with a `code` (the token endpoint uses OAuth's format), and the
-API is described with OpenAPI. `ETag`s on package settings come with the UI (Phase 7).
+API is described with OpenAPI. There are no package endpoints: a package is only a row its leases lock. The UI (Phase 7)
+needs a read of packages and their leases; today a lease is found by its ID only.
 
 ## 10. Clients and build-system integration **(decided)**
 
 Principle: **the version is an input to the build.** It is decided before the build starts and passed in, as
-`GlobalVersion` is today. The server computes the whole version string, so clients stay thin.
+`GlobalVersion` is today. `vnr` computes the whole version string from the release tags and markers; the server only
+serializes stable builds.
 
 ### 10.1 `versioneer.yml` (in the repo)
 
 All integrations read the same file. It replaces long command lines.
 
 ```yaml
-server: https://versioneer.example.com
+server: https://versioneer.example.com   # the lease; prereleases don't call it
 package: nuget/Sundew.Packaging.Publish
-scheme: three-part                  # or four-part, calendar:YYYY.MM.N (§3.2); vnr's default is three-part
-base: { from: Source/Sundew.Packaging.Publish/Sundew.Packaging.Publish.csproj }   # or "1.2", or omit → server line
+scheme: three-part                       # or four-part, calendar:YYYY.MM.N (§3.2); default three-part
+patchStep: 10                            # 1 (default), 10 or 100; above 1 only on three-part (§3.2)
+tagPattern: "v.*"                        # release tags: a literal prefix and one trailing *; default v.*
+markerPrefix: refs/versioneer/pending/   # pending markers: under refs/, outside refs/tags/, refs/heads/, refs/remotes/
+remote: origin                           # where tags and markers are fetched from and pushed to
+base: { from: Source/Sundew.Packaging.Publish/Sundew.Packaging.Publish.csproj }   # or "1.2"; only before the first release
 stages:
-  production:  { match: "refs/(heads/release/.+|tags/release)" }
-  integration: { match: "refs/heads/(?:master|main).*", prerelease: "u{DateTime}-{Stage}" }
-  development: { match: "refs/heads/(?:develop.*|feature/(?<Postfix>.+)|bugfix/(?<Postfix>.+))",
+  production:  { match: "refs/heads/(main|release/.+|(?<Hotfix>hotfix/.+))" }
+  integration: { match: "refs/heads/develop", prerelease: "u{DateTime}-{Stage}" }
+  development: { match: "refs/heads/(?:feature/(?<Postfix>.+)|bugfix/(?<Postfix>.+))",
                  prerelease: "u{DateTime}-{Stage}-{Postfix}" }
 bump:            # taken from the current run, never fixed (§3.3)
   commitMessage: { major: "=>\\s*major", minor: "=>\\s*minor" }
   input: VERSIONEER_BUMP            # e.g. set from a workflow_dispatch input
-write: [Directory.Build.props]      # optional: Cargo.toml, package.json, pyproject.toml, …
+write: [Directory.Build.props]      # optional: Cargo.toml, package.json, …
 ```
 
 Built in Phase 3 (ADR 0013): `vnr` looks for the file in the current folder and above, up to the git root. Stages are
 tried in order; a stage without `match` is a fallback; `stable: true|false` overrides the default (stable when there is
-no `prerelease` format); `prefix`, `postfix`, `metadata` and `metadataFormat` may be set per stage. A fixed `base` stays
-below the line after a bump and then counts as a maintenance build (§3.3), so projects that bump leave `base` out or
-read it from a manifest that `write` updates.
+no `prerelease` format); `prefix`, `postfix`, `metadata` and `metadataFormat` may be set per stage; a stage's
+`Hotfix` group marks its hotfix branches (ADR 0023). `patchStep`, `tagPattern`, `markerPrefix` and `remote` came with
+ADR 0024 (decision 7); `--tag-pattern` and `--remote` override them in `vnr prepare`, `vnr conclude` and
+`vnr complete` alike. Globs don't let `*` cross `/`, so a unit's pattern keeps the version in the last path segment
+(`Unit/v.*`).
 
 ### 10.2 `vnr`, the universal client
 
 - Distributed as Native AOT single-file binaries (win/linux/mac, x64/arm64) on GitHub Releases, plus a .NET tool. npm
-  and cargo users need no .NET SDK.
-- Commands: `login`, `next`, `record`, `latest`, `status`, `await`, `import`, `trust`, `deploy-key`, `domains`,
-  `packages`. `vnr` reads the package's scheme and refuses commands it doesn't support (e.g. `--bump` on a calendar
-  package) with an explanation.
-- `next` can:
-  - print the version;
-  - write CI outputs and environment variables (`>|version={Version}{NL}`, compatible with spt's `-o` / `-of`);
-  - **write the version into manifests:**
+  and cargo users need no .NET SDK. Needs git 2.31 or later.
+- Commands: `prepare`, `conclude`, `complete`, `tag list|fetch|check|create|prune`, `lease keep`, `trust`, `account`,
+  `key generate` and `token`; planned: `login`, `domains` and `packages`. Removed: `next` and `record` (ADR 0024 decision 13),
+  `latest`, `status` and `import` (Kim, 2026-12-20: they read or filled the server's stored versions), `feeds` and
+  `feed-credentials` (Kim, 2026-12-20, ADR 0025) and `deploy-key` (ADR 0025; its `generate` is `key generate`). `await`,
+  planned for the feed status, has nothing left to wait for.
+- **`vnr tag`** (ADR 0024 decision 14), for people outside a pipeline: `list` and `check` read the remote's release tags
+  and markers, `fetch` makes the local ones the same, `create` makes a release tag by hand, and `prune` settles markers
+  no run will complete, by what a NuGet v3 feed has.
+- **`vnr prepare`** (ADR 0024 decision 8), on a stable stage: needs the full history, takes the lease and waits in line,
+  fetches the release tags and markers (`git fetch --prune --no-tags` with their two refspecs only), finds A, detects a
+  re-run, refuses a commit that is released already or reserved by another run unless `--force-version` is given,
+  decides a hotfix, and starts the lease keeper (`vnr lease keep`, a detached `vnr` that renews the lease every 15 s).
+  Outputs `{Lease}`, `{BaseVersion}`, `{BaseCommit}`, `{BaseSource}` (`tag` or `marker`), `{BaseSince}`
+  (`commit:<sha>`, for `sva --since`), `{ReusedVersion}` and `{Hotfix}`. On a prerelease stage it takes no lease
+  (`none`) and reads one `git ls-remote` merged with the local refs (`--offline`: local refs only).
+- **`vnr conclude`** (decision 9): when the job didn't succeed it only releases the lease. Otherwise it numbers the
+  version locally with the bump from `--analysis` or `--bump` (else the commit message); on a stable stage it fetches
+  again, reuses a re-run's version, renews the lease (the fence), checks the remote, reserves the version with a
+  create-only marker push read back with `ls-remote`, and releases the lease. Prereleases and the stage `none` are
+  numbered with the runner's UTC clock, without a push or the server. Outputs the version's fields plus `{MarkerId}`,
+  `{Reused}` and `{LineMoved}`. It alone takes the prerelease options (`--prerelease-format`, `-pp`, `-ps`).
+- **`vnr complete --version <v> --publish-outcome <o> [--marker <oid>]`** (decision 10) needs no server. `success`
+  turns this build's marker into the release tag in one `git push --atomic` (on a host without atomic pushes, the
+  tag first and then the marker); `skipped` deletes the marker when it is this run attempt's own; `failure`,
+  `cancelled`, blank or unknown keep it. A blank or prerelease version does nothing, so CI runs it with
+  `if: always()`. Outputs `{Version}`, `{Outcome}`, `{Result}` (`completed`, `already-completed`, `kept`, `abandoned`,
+  `nothing`) and `{Tag}`.
+- `conclude` can print the version, write CI outputs and environment variables (`>|version={Version}{NL}`, compatible
+  with spt's `-o` / `-of`), and **write the version into manifests** (`--write`, or `write` in `versioneer.yml`):
 
     | Manifest | What is written |
     |---|---|
     | `Directory.Build.props` / `*.csproj` | `Version` |
     | `Cargo.toml` | `package.version`, and workspace versions |
     | `package.json` | `version` |
-    | `pyproject.toml` | `project.version` |
-    | `gradle.properties` | `version` |
-    | `pom.xml` | `${revision}` |
-- Detects GitHub, GitLab, Buildkite, CircleCI and Azure tokens automatically (§7.1).
-- **Built in Phase 3** (ADR 0013): `next`, `record`, `latest`, `status`, `import` (`git`, `file`), `deploy-key`
-  (`generate`, `add`, `list`, `revoke`) and `token`; in Phase 4 (ADR 0014) `trust` (`apply`, `list`, `remove`) and
-  OIDC tokens from GitHub Actions, `VERSIONEER_ID_TOKEN` (GitLab), Buildkite and CircleCI. The run's ref, ID and commit message come from GitHub Actions, GitLab, Azure Pipelines, Buildkite, CircleCI and
-  Jenkins variables. Exit codes: 0, 1 for errors, 2 when `latest` or `status` finds nothing.
-- **Leases** (ADR 0022): `prepare` takes the package's lease for a stable build, waits in line, finds the release base
-  on HEAD's history, stores it on the lease and starts the keeper (`lease keep`, a detached `vnr` that renews the
-  lease every 15 s); a prerelease gets the lease `none`, without a server call unless it looks for a hotfix (below). `conclude` allocates
-  with the lease (the version analysis' bump applied to the release base), or only releases it when the job didn't
-  succeed. On a prerelease stage's hotfix branch (the `Hotfix` group of its pattern, or `hotfixBranch` in the stage
-  file) `prepare`, `next` and `conclude` read the package's step and, above 1, find the release base and look for a
-  hotfix without a lease, so the prerelease previews the hotfix (ADR 0023, 2026-12-19); `--hotfix auto|true|false`
-  overrides the stage. `next`
-  takes a lease itself on a stable stage with an OIDC token; `record` and lease-less stable requests wait while
-  another run holds the lease. ADR 0021's `vnr base` and `next --analysis-base` are removed.
+    | `pyproject.toml` (later) | `project.version` |
+    | `gradle.properties` (later) | `version` |
+    | `pom.xml` (later) | `${revision}` |
+- Detects GitHub, GitLab, Buildkite, CircleCI and Azure tokens automatically (§7.1). The run's ref, ID, attempt and
+  commit message come from GitHub Actions, GitLab, Azure Pipelines, Buildkite, CircleCI and Jenkins variables. Exit
+  codes: 0, or 1 for errors (exit code 2 went with `vnr import`); numbering errors print their code
+  (`vnr: OutOfOrder: …`).
+- History: Phase 3 (ADR 0013) built `next`, `record`, `latest`, `status`, `import` (`git`, `file`), `deploy-key` and
+  `token`; Phase 4 (ADR 0014) `trust` and the OIDC tokens; ADR 0022 `prepare`, `conclude` and the lease keeper; ADR
+  0024 the git store, `complete`, and the removals above.
 
 ### 10.3 Ecosystem-specific integrations
 
 | Ecosystem | Integration |
 |---|---|
-| .NET | **SPP** (MSBuild, §10.4) for local builds. In CI, `vnr next` replaces `spt stage-build`'s version lookup (same stages and output formats) and passes the version as `GlobalVersion`; `spt push` stays. spt needs no `--versioneer` option **(decided, ADR 0014)**. |
-| Rust | `vnr next --write Cargo.toml` before `cargo build` / `cargo publish`. A thin `cargo versioneer` subcommand comes later. **`build.rs` doesn't work for this:** Cargo reads the version from `Cargo.toml` before `build.rs` runs, and `cargo publish` uses the manifest. `build.rs` can still embed the stage or git hash in the binary. |
-| npm | `vnr next --write package.json` (equivalent to `npm version <v> --no-git-tag-version`) |
-| Python (later) | A Hatch / setuptools dynamic-version plugin that calls the API |
+| .NET | **SPP** (MSBuild, §10.4) for local builds. In CI, `vnr prepare` and `vnr conclude` replace `spt stage-build`'s version lookup (same stages and output formats) and pass the version as `SppForceVersion` or `GlobalVersion`; `spt stage` and `spt push` stay. spt needs no `--versioneer` option **(decided, ADR 0014)**. |
+| Rust | `vnr conclude --write Cargo.toml` before `cargo build` / `cargo publish`. A thin `cargo versioneer` subcommand comes later. **`build.rs` doesn't work for this:** Cargo reads the version from `Cargo.toml` before `build.rs` runs, and `cargo publish` uses the manifest. `build.rs` can still embed the stage or git hash in the binary. |
+| npm | `vnr conclude --write package.json` (equivalent to `npm version <v> --no-git-tag-version`) |
+| Python (later) | A Hatch / setuptools dynamic-version plugin that reads the release tags |
 | Gradle / Maven (later) | `-Pversion=` / `-Drevision=`, or a Gradle plugin |
 
 ### 10.4 SPP (MSBuild)
 
-- New property `SppVersioneer` (server URL), or a `versioneer+https://…` entry in `SppLatestVersionSources`. It plugs
-  into the existing `ILatestPackageVersionCommand` / `IPackageExistsCommand` seam.
-- **Modes:** `AutomaticLatestPatch` and `AutomaticLatestRevision` call `next` and send `three-part` or `four-part` as
-  the scheme, so a misconfigured project fails instead of getting the wrong shape. The other modes are computed in SPP
-  as today; `forceVersion` on a stable CI build is also recorded (§3.2).
-- **Local builds don't read Versioneer** (ADR 0022). They compute the local version as SPP does today (NuGet
-  sources, then the base version) and append the `u<UTC>-local` suffix. `SppVersioneer` for local builds is dropped.
-- **SPP as the only CI tool:** with gaps allowed, SPP may allocate stable versions itself.
-  - Inside GitHub Actions it requests the OIDC token from the `ACTIONS_ID_TOKEN_REQUEST_*` variables, and uses the run
-    ID for the same-version-on-re-run rule.
-  - In a solution with several packages, each project would ask for its own package ID. Those IDs must be listed as
-    co-versioned IDs, so they resolve to the same line and version. Otherwise use spt with `GlobalVersion`.
-    **Needs verifying against how SPP caches publish info per project.**
-- ~~**Offline cache:** the last known version for each line is cached under `%LocalAppData%\Sundew.Packaging.Publish\versioneer-cache.json`.~~
-  Dropped with local Versioneer lookups (ADR 0022).
-- **In CI** SPP builds the version `vnr conclude` allocated (`-p:SppForceVersion=<fullVersion>`) with the release notes
+- ~~`SppVersioneer` (server URL) and a `versioneer+https://…` entry in `SppLatestVersionSources`~~: superseded (ADR
+  0022, ADR 0024). SPP doesn't call the server.
+- **Local builds** compute the local version as SPP does today (NuGet sources, then the base version) and append the
+  `u<UTC>-local` suffix (ADR 0022).
+- **In CI** SPP builds the version `vnr conclude` reserved (`-p:SppForceVersion=<fullVersion>`) with the release notes
   `spt release-notes` wrote (`-p:SppReleaseNotesFile=release-notes.md`).
+- SPP and spt read pending markers next to the release tags they already read (step 2, §15), so a version they
+  compute never takes one a run has reserved.
+- ~~SPP as the only CI tool, allocating stable versions itself~~: superseded; a stable version needs the lease and a
+  marker, which `vnr` handles. ~~The offline cache~~: dropped (ADR 0022).
 
 ### 10.5 GitHub Action (optional)
 
 `sundews/setup-versioneer@v1` installs `vnr`. It's a convenience; no post-step cleanup is needed.
 
-## 11. Fallback when Versioneer can't be reached **(decided)**
+## 11. Fallback when Versioneer or the remote can't be reached
+
+Prereleases and `vnr complete` follow from ADR 0024; the stable fallback is open (§16 item 8).
 
 | Context | Default behaviour |
 |---|---|
 | Local prerelease (SPP) | Not applicable: local builds don't read Versioneer (ADR 0022). SPP uses NuGet sources, then the base version, as today. |
-| CI prerelease | Fall back with a warning: SPP and spt read the NuGet feeds as today; `vnr` reads the expected feed through its feed source (§4.1), or uses the base version. The timestamp keeps the version unique. |
-| CI stable | **Fail the build.** There is no feed fallback. |
-| Any bump | **Fail.** A line can't be moved offline. |
+| CI prerelease (`vnr`) | Needs no server. Reads one `git ls-remote` merged with the local refs; when that fails, the local refs with a warning; `--offline` reads only the local refs. |
+| CI stable | **Fail the build.** The lease needs the server, and the reservation needs a push to the remote. |
+| `vnr complete` | Needs no server, only git. A failed push fails the step and keeps the marker; a re-run completes it. |
 
 Requests use a short timeout (5 s outside CI, 10 s in CI) and retry with backoff in CI.
 
-**Why stable builds have no feed fallback** (dropped in revision 5):
-- It only works where a client can read the feed, which in practice means NuGet.
-- It brings back the indexing lag Versioneer exists to remove. If the previous stable isn't indexed yet, the build
-  computes a version that is already taken. With `--skip-duplicate` the push is then silently skipped and the build
-  still passes.
-- It creates versions the server didn't allocate. The server only learns about them through an expected feed.
-
-An outage is handled by running several replicas (§12.1) and re-running the job. In an emergency the version can be
-set explicitly (SPP's `forceVersion`, or `-p:Version=`) and recorded with `vnr record` once the server is back.
+The feed fallback for stable builds was dropped in revision 5; it would bring back the indexing lag and create
+versions nothing reserved. An outage is handled by running several replicas (§12.1) and re-running the job. In an
+emergency, build with an explicit version (`-p:Version=`) and create its release tag by hand, so later builds count
+it; ~~record it with `vnr record`~~ (removed, ADR 0024). Whether a stable build may go on without the lease when the
+server can't be reached is open (§16).
 
 ## 12. Technology choices
 
@@ -748,116 +711,152 @@ below:
 | Concern | Choice | Why / AOT note |
 |---|---|---|
 | Server | **ASP.NET Core Minimal APIs** on `WebApplication.CreateSlimBuilder`, `PublishAot=true` **(decided)** | Endpoints go through the Request Delegate Generator. JSON uses `System.Text.Json` source generation only (`JsonSerializerIsReflectionEnabledByDefault=false`). Configuration binding and options validation use their source generators. |
-| Persistence | **PostgreSQL 17** **(decided)** | Atomic allocation (package row `FOR UPDATE`), unique indexes, JSONB settings. |
-| Data access | **Npgsql** (`NpgsqlSlimDataSourceBuilder`) with hand-written SQL. Dapper.AOT if mapping gets tedious. **No EF Core.** **(proposed)** | EF Core's AOT support (precompiled queries) is still experimental. The schema is small, and the allocation query needs exact SQL anyway. |
-| Migrations | Numbered `.sql` files embedded as resources, applied at start-up by a small runner under a Postgres advisory lock **(proposed)** | No reflection. Safe with several replicas starting at once. |
-| Background work | A hosted worker in the same app, with a Postgres job table (`FOR UPDATE SKIP LOCKED`) **(decided)** | Feed watching, syncs and DNS re-checks without extra infrastructure. Safe with several replicas. |
-| Token validation | `Microsoft.IdentityModel.JsonWebTokens` with Versioneer's own JWKS cache **(proposed, verify AOT warnings in the Phase 0 spike)** | Validates CI OIDC tokens (§7.1) and deploy-key assertions (§7.2). Versioneer's own access tokens are short-lived JWTs too. |
+| Persistence | **PostgreSQL 17**, or SQL Server 2019+/Azure SQL Database (ADR 0026) **(decided)** | The lease line (package row `FOR UPDATE`), unique indexes. |
+| Data access | **Npgsql** (`NpgsqlSlimDataSourceBuilder`) with hand-written SQL. Dapper.AOT if mapping gets tedious. **No EF Core.** **(proposed)** | EF Core's AOT support (precompiled queries) is still experimental. The schema is small, and the lease queries need exact SQL anyway. |
+| Migrations | Numbered `.sql` files embedded as resources, applied at start-up by a small runner under a lock of the database **(proposed)** | No reflection. Safe with several replicas starting at once. |
+| Background work | A hosted worker in the same app, with a Postgres job table (`FOR UPDATE SKIP LOCKED`) **(decided)** | No job runs today: the job table went with the feeds (ADR 0025), and expired leases end when the next call looks at them. Phase 7's DNS re-checks need a new table, without extra infrastructure and safe with several replicas. |
+| Token validation | `Microsoft.IdentityModel.JsonWebTokens` with Versioneer's own JWKS cache **(proposed, verify AOT warnings in the Phase 0 spike)** | Validates CI OIDC tokens (§7.1) and the admin key's assertions (§7.2). Versioneer's own access tokens are short-lived JWTs too. |
 | Human sign-in | ASP.NET Core cookie + OAuth/OIDC handlers if they publish without AOT warnings. Otherwise a small hand-written authorization-code + PKCE flow. **(proposed, Phase 0 spike)** | Only four providers plus generic OIDC (§7.3), so a hand-written flow stays small. |
 | YAML | **YamlDotNet** without reflection: the node model for `protected-names.yaml` (ADR 0012), the static (source-generated) context or the node model for `versioneer.yml` and trust policies **(proposed)** | The reflection-based deserializer doesn't work under AOT. |
 | Versions | **NuGet.Versioning** for `nuget` and `semver` (strict `SemanticVersion` parsing for the latter) **(decided)**. Publishes without AOT warnings. | Same comparison and normalization rules as nuget.org and SPP. |
 | OpenAPI | `Microsoft.AspNetCore.OpenApi`, document generated at build time **(proposed)** | Works with AOT; the published binary doesn't need the generator. |
 | Web UI | **RazorSlices** (source-generated Razor templates) + htmx **(proposed)** | Razor Pages, MVC and Blazor aren't AOT-compatible. The UI has few pages. |
-| `vnr` CLI | .NET 11 Native AOT single binary in the same repo **(decided)**. Command-line parser: **Sundew.CommandLine (decided, ADR 0013)**, 10.0.20 or later; publishes without AOT warnings. A dotnet tool with AOT packages per RID plus an `any` fallback. | Starts fast, no runtime needed. Logic in `Versioneer.Client`; the API types mirror the server's and are checked by end-to-end tests. |
-| Container | `mcr.microsoft.com/dotnet/runtime-deps:11.0-resolute-chiseled` (Ubuntu 26.04), non-root, multi-arch, SBOM + provenance, cosign, GHCR **(decided, ADR 0015)** | An AOT binary needs only `runtime-deps`. Native AOT can't cross-compile between operating systems, so the Linux binaries are built on Linux, per architecture. |
-| Self-host | `docker compose` (versioneer + postgres) **(decided)** | One database engine to test. |
+| `vnr` CLI | .NET 11 Native AOT single binary in the same repo **(decided)**. Command-line parser: **Sundew.CommandLine (decided, ADR 0013)**, 10.0.20 or later; publishes without AOT warnings. A dotnet tool with AOT packages per RID plus an `any` fallback. The git store runs `git` 2.31 or later as a process (ADR 0024). | Starts fast, no runtime needed. Logic in `Versioneer.Client`; the API types mirror the server's and are checked by end-to-end tests. |
+| Container | `mcr.microsoft.com/dotnet/runtime-deps:11.0-resolute-chiseled-extra` (Ubuntu 26.04, with ICU for the SQL Server driver), non-root, multi-arch, SBOM + provenance, cosign, GHCR **(decided, ADR 0015)** | An AOT binary needs only `runtime-deps`. Native AOT can't cross-compile between operating systems, so the Linux binaries are built on Linux, per architecture. |
+| Self-host | `docker compose` (versioneer + postgres) **(decided)** | PostgreSQL is the default. |
 | Hosting targets | **Provider-neutral server** **(decided)**: one image, any PostgreSQL 16+, secrets (token signing key, Data Protection key) from a mounted file or environment variable everywhere. Azure Key Vault is an optional source, not a requirement. Deployment templates for **Azure** (Container Apps + PostgreSQL Flexible, Bicep) and **Fly.io + Neon** (`fly.toml`), next to `docker compose`. | Self-hosters pick their provider; nothing in the code depends on one. |
-| Public instance | **Azure Container Apps** (at least 2 replicas across zones) + **zone-redundant Azure PostgreSQL Flexible** (General Purpose D2ds_v5) with its built-in PgBouncer, West Europe. **(decided, ADR 0008)** Database cost, list prices 2026-11: about $159/month without a standby, $318/month with the zone-redundant standby, $194/month with a 1-year reservation. Staging can use a Burstable B1ms (about $19/month, free for the first 12 months on a new account). | One write region (§12.1), so the public instance runs on one provider. Azure keeps the database in the same network and zones as the containers. With Fly.io + Neon, every query in the allocation transaction crosses providers, which lengthens the time the line row is locked. Neon's compute also runs in one zone, and scale-to-zero would have to be turned off to avoid cold starts. |
+| Public instance | **Azure Container Apps** (at least 2 replicas across zones) + **zone-redundant Azure PostgreSQL Flexible** (General Purpose D2ds_v5) with its built-in PgBouncer, West Europe. **(decided, ADR 0008)** Database cost, list prices 2026-11: about $159/month without a standby, $318/month with the zone-redundant standby, $194/month with a 1-year reservation. Staging can use a Burstable B1ms (about $19/month, free for the first 12 months on a new account). | One write region (§12.1), so the public instance runs on one provider. Azure keeps the database in the same network and zones as the containers. With Fly.io + Neon, every query of a lease call crosses providers, which lengthens the time the package row is locked. Neon's compute also runs in one zone, and scale-to-zero would have to be turned off to avoid cold starts. |
 | Observability | OpenTelemetry → OTLP, `/health/live`, `/health/ready` **(proposed)** | The OpenTelemetry .NET SDK supports AOT. |
-| Tests | **TUnit + AwesomeAssertions** (as in Sundew.Base) **(decided)**. A real PostgreSQL (`VERSIONEER_TEST_POSTGRES` or `.local/`; in CI the runner's own), concurrency tests, the test-case files (§5.3), later a fake OIDC issuer. **Plus an AOT smoke test in CI.** | Unit tests run on the JIT, which doesn't show AOT-only failures (trimmed members, missing source-generated JSON types). So CI also publishes the AOT binaries and runs a smoke test against them. |
+| Tests | **TUnit + AwesomeAssertions** (as in Sundew.Base) **(decided)**. A real PostgreSQL (`VERSIONEER_TEST_POSTGRES` or `.local/`; in CI the runner's own), concurrency tests, the test-case files (§5.3), a fake OIDC issuer, scratch git repositories with a local bare remote for the git store. **Plus an AOT smoke test in CI.** | Unit tests run on the JIT, which doesn't show AOT-only failures (trimmed members, missing source-generated JSON types). So CI also publishes the AOT binaries and runs a smoke test against them. |
 | Code style | StyleCop.Analyzers + .NET analyzers, warnings as errors, `IsAotCompatible=true` on every library **(decided)** | `IsAotCompatible` turns on the trim and AOT analyzers at build time, so problems show up before publishing. |
 
 ### 12.1 Scaling and availability **(decided)**
 
-The server keeps no state of its own; all state is in PostgreSQL. Any number of instances, on any number of VMs, can
+The server keeps no state of its own; all state is in its database (PostgreSQL below; SQL Server has its own locks for
+the same, ADR 0026). Any number of instances, on any number of VMs, can
 run behind a load balancer **without sticky sessions**.
 
-- **Allocation is safe across instances.** `next` locks the package row (`SELECT … FOR UPDATE`) and relies on unique
-  indexes, never on in-process locks. Requests for the same package take turns; requests for different packages run
-  in parallel. The package, not the line, is the lock unit because the current line, the last bump and the last
-  prerelease timestamp live on the package (ADR 0009).
+- **Leases are safe across instances.** Taking, polling, renewing and releasing a lease lock the package row
+  (`SELECT … FOR UPDATE`) and rely on unique indexes, never on in-process locks. Calls for the same package take turns;
+  calls for different packages run in parallel. Versions themselves are reserved in git, not in the database (ADR
+  0024).
 - **Everything that must be shared lives in the database or in shared configuration:**
 
   | Concern | Where it lives |
   |---|---|
-  | Per-line rate limit (§3.5) | Counted in the allocation transaction. Per-IP and per-identity request throttling may stay per instance, or move to the load balancer. |
-  | Prerelease timestamps (§3.5) | Database clock, plus the last timestamp stored for each line. |
-  | `jti` replay protection (§7) | A Postgres table with a unique `jti` and an expiry; expired rows are deleted by a job. |
+  | The lease line | The package's lease rows, under the package row lock. Per-IP and per-identity request throttling may stay per instance, or move to the load balancer. |
+  | `jti` replay protection (§7) | A Postgres table with a unique `jti` and an expiry; expired rows are deleted when new ones are added. |
   | Signing key for Versioneer's access tokens | Shared configuration: a mounted file or secret, or optionally Key Vault on Azure. The JWKS endpoint publishes the current and the next key so keys can be rotated without downtime. |
   | ASP.NET Data Protection keys (sign-in cookies, OAuth `state`) | Postgres, through a small Npgsql `IXmlRepository` (the built-in database store uses EF Core, which doesn't work with Native AOT), encrypted with a shared certificate or Key Vault key. |
-  | Background jobs | The job table (`SKIP LOCKED`), so each job runs once. Scheduled jobs (daily sync, DNS re-checks) are enqueued with a unique key per time slot, so two instances never schedule the same run. |
+  | Background jobs | None today (ADR 0025). Phase 7's DNS re-checks get a job table (`SKIP LOCKED`), so each job runs once, with a unique key per time slot, so two instances never schedule the same run. |
   | Migrations | Run at start-up under a transaction-level advisory lock (`pg_advisory_xact_lock`), so only one instance migrates. |
   | OIDC issuer keys (JWKS) | Cached per instance. That's fine: it's only a cache. |
 
-- **The limit is one Postgres primary for all writes.** An allocation is a short transaction of a few queries, so this
-  is far above CI build rates. Read replicas could serve `latest` and `status` later, but a lookup made right after a
-  `next` must read from the primary.
+- **The limit is one Postgres primary for all writes.** A lease call is a short transaction of a few queries, and only
+  stable builds make them, so this is far above CI build rates.
 - **Connections:** instances × pool size can exceed Postgres's connection limit. Use a connection pooler: Azure
   Postgres Flexible's built-in PgBouncer, or PgBouncer when self-hosting. In transaction mode, Versioneer must not use
   session-level advisory locks or other session state, and prepared statements need PgBouncer 1.21 or later.
 - **One write region.** Instances may be spread across availability zones in one region. Writing from several
   regions at once would need a distributed SQL database (e.g. CockroachDB or YugabyteDB); not planned.
-- **Availability matters more than scale.** CI stable builds fail when Versioneer can't be reached (§11). The public
-  instance runs **at least 2 replicas across zones**, with a **zone-redundant Postgres standby**. Native AOT start-up
-  is fast, so new replicas are ready almost at once.
+- **Availability matters more than scale.** CI stable builds fail when Versioneer can't be reached (§11); prereleases
+  and `vnr complete` don't need it. The public instance runs **at least 2 replicas across zones**, with a
+  **zone-redundant Postgres standby**. Native AOT start-up is fast, so new replicas are ready almost at once.
 - **Self-hosting:** `docker compose` covers one VM. For several VMs, run the same image on each, behind a load
   balancer, with one shared Postgres, signing key and Data Protection key ring. The self-host docs describe both.
 
 ## 13. Migration from package feeds
 
-1. Sign in and add a trust policy for the prefix. Set the expected feeds. Versions on public registries are imported
-   automatically; for private feeds, git tags or a version list, run `vnr import` (§4.1).
-2. Add `versioneer.yml` and a `vnr next` step in place of `spt stage-build`, and `id-token: write` to the workflow.
-3. Remove the `spt await` step. Keep the `concurrency:` group only if publish order matters.
+1. Sign in and add a trust policy for the prefix that allows `stable` (§7.1).
+2. Make sure the existing releases are tags that match `tagPattern`: SPP's `v.X.Y.Z` tags already do. Otherwise tag
+   them, or give the first build a `base`. ~~Set the expected feeds and run `vnr import`~~ (superseded, ADR 0024;
+   `vnr import` is removed): the tags are the import.
+3. Let the CI job push `refs/tags/` and the marker prefix (`refs/versioneer/pending/`); a host that hides or refuses
+   that namespace needs another `markerPrefix`.
+4. Add `versioneer.yml` and the steps of §14 in place of `spt stage-build`'s version lookup, with `fetch-depth: 0`,
+   `contents: write` and `id-token: write`.
+5. Remove the steps `vnr` replaces: the one that tags the stable version, and `spt await`. Remove or narrow a step that
+   deletes the ref that triggered the build (the Sundew repositories' "Remove release tag"): when `main` or a `hotfix/`
+   branch builds stable versions, it would try to delete that branch. Keep the `concurrency:` group only if publish
+   order matters.
+6. Decide what releases. With `main` as a production ref every push to it releases, the migration's own commit too.
+   To keep releasing by `=> release` or a tag, give `main` a prerelease stage in `versioneer.yml`, named like spt's
+   (e.g. `ci`). The trust policy must allow every ref that builds stable versions: a build spt promotes on `main` has
+   the ref `refs/heads/main`.
 
 ## 14. Target CI workflow (GitHub)
 
+The pipeline of the README (ADR 0024): Prepare → Version analysis → Version → build with the version → Publish →
+Complete → the GitHub release.
+
 ```yaml
-permissions: { contents: write, id-token: write }   # id-token: trusted publishing (§7.1), no secrets
+permissions: { contents: write, id-token: write }   # contents: the tag and marker pushes; id-token: the lease (§7.1)
+defaults: { run: { shell: pwsh } }   # in bash, write $GITHUB_OUTPUT instead of $env:GITHUB_OUTPUT
 steps:
   - uses: actions/checkout@v7
     with: { fetch-depth: 0 }          # the release base is found on HEAD's history
   - name: Stage
     id: stage
     run: >                            # the production pattern's Hotfix group marks hotfix branches (ADR 0023)
-      spt stage --stage-file stage.json --production "refs/(heads/(main|release/.+)|heads/(?<Hotfix>hotfix/.+)) => ..."
-      -o ">|stage={Stage}{NL}" ">|isStable={IsStable}{NL}" --output-file $GITHUB_OUTPUT
+      spt stage --stage "${{ github.ref }}" --stage-file stage.json
+      --production "refs/(heads/(main|release/.+)|heads/(?<Hotfix>hotfix/.+)) => ..." --development "..."
+      -o ">|stage={Stage}{NL}" ">|isStable={IsStable}{NL}" --output-file $env:GITHUB_OUTPUT
   - run: dotnet restore
   - name: Prepare
     id: prepare
-    if: steps.stage.outputs.stage != 'none'
     run: >
-      vnr prepare --stage-file stage.json
-      -o ">|lease={Lease}{NL}" ">|baseVersion={BaseVersion}{NL}" ">|baseCommit={BaseCommit}{NL}"
-      ">|hotfix={Hotfix}{NL}" --output-file $GITHUB_OUTPUT
+      vnr prepare --stage-file stage.json --force-version '"${{ secrets.SPP_FORCE_VERSION_IF_SET }}"'
+      -o ">|lease={Lease}{NL}" ">|baseVersion={BaseVersion}{NL}" ">|baseSince={BaseSince}{NL}"
+      ">|hotfix={Hotfix}{NL}" --output-file $env:GITHUB_OUTPUT
   - name: Version analysis
-    id: analysis
-    if: steps.prepare.outputs.baseCommit != ''
+    if: steps.prepare.outputs.baseSince != ''
     run: >
-      sva --projects ... --since commit:${{ steps.prepare.outputs.baseCommit }}
-      --base-version ${{ steps.prepare.outputs.baseVersion }} --base sources
+      sva --projects Source/Shop.slnx --result prediction.json
+      --since ${{ steps.prepare.outputs.baseSince }} --base-version ${{ steps.prepare.outputs.baseVersion }}
       --max-bump "${{ steps.prepare.outputs.hotfix == 'true' && steps.stage.outputs.isStable == 'true' && 'patch' || '' }}"
-  - name: Conclude
+      --base sources
+  - name: Version
     id: version
-    if: always() && steps.stage.outputs.stage != 'none'
+    if: always()
     run: >
       vnr conclude --stage-file stage.json --lease "${{ steps.prepare.outputs.lease }}"
-      --bump "${{ steps.analysis.outputs.bump }}" --job-status "${{ job.status }}"
+      --analysis prediction.json --hotfix "${{ steps.prepare.outputs.hotfix }}" --job-status "${{ job.status }}"
       --force-version '"${{ secrets.SPP_FORCE_VERSION_IF_SET }}"'
-      -o ">|version={Version}{NL}" ">|fullVersion={FullVersion}{NL}" --output-file $GITHUB_OUTPUT
-  - run: spt version ...
-  - run: spt release-notes --project-file ... --version ${{ steps.version.outputs.version }} --output release-notes.md
-  - run: dotnet build ... -p:SppForceVersion=${{ steps.version.outputs.fullVersion }} -p:SppReleaseNotesFile=release-notes.md
-  - run: dotnet test ...
-  - run: spt push ... --skip-duplicate
-  - if: steps.stage.outputs.isStable == 'true'
-    run: gh release create "v.${{ steps.version.outputs.version }}" --target ${{ github.sha }} --notes-file release-notes.md
+      -o ">|version={Version}{NL}" ">|fullVersion={FullVersion}{NL}" ">|markerId={MarkerId}{NL}"
+      --output-file $env:GITHUB_OUTPUT
+  - run: spt release-notes ... --version ${{ steps.version.outputs.version }} --output release-notes.md
+  - run: >
+      dotnet build --no-restore -p:SppForceVersion=${{ steps.version.outputs.fullVersion }}
+      -p:SppReleaseNotesFile=release-notes.md
+  - run: dotnet test --no-build
+  - name: Publish
+    id: publish
+    run: spt push ... --skip-duplicate
+  - name: Complete
+    id: complete
+    if: always()
+    run: >
+      vnr complete --version "${{ steps.version.outputs.version }}" --marker "${{ steps.version.outputs.markerId }}"
+      --publish-outcome "${{ steps.publish.outcome }}"
+      -o ">|result={Result}{NL}" ">|tag={Tag}{NL}" --output-file $env:GITHUB_OUTPUT
+  - if: steps.complete.outputs.result == 'completed' || steps.complete.outputs.result == 'already-completed'
+    env: { GH_TOKEN: "${{ github.token }}" }
+    run: >
+      gh release view "${{ steps.complete.outputs.tag }}" ||
+      gh release create "${{ steps.complete.outputs.tag }}" --verify-tag --notes-file release-notes.md
   # No 'Await stable package publish' step, and no callback to Versioneer
 ```
+
+`actions/checkout` keeps its token for the pushes of `vnr conclude` and `vnr complete`. Prepare and conclude run on
+every stage, `none` included; the values are quoted, so a step that gives none passes a blank value, which counts as
+not given. When the build or the tests fail, the publish is skipped and `vnr complete` deletes the run's marker; when
+the publish fails, the marker stays and a re-run of the job publishes the same version.
 
 ## 15. Implementation phases
 
 Each phase ends with something usable and tested. The estimates assume one developer working part-time on the project.
+Phases 0 to 6 built the server-allocation design; items ADR 0024 and ADR 0025 superseded are marked *(superseded)* and
+are gone from the code.
 
 ### Phase 0: Foundations (≈1 week)
 - [x] Decide the server language: .NET 11 with Native AOT (§12).
@@ -880,7 +879,8 @@ Each phase ends with something usable and tested. The estimates assume one devel
       unique `(package_id, run_identity)` (ADR 0009).
 - [x] `next`: lock the package row, apply the §3.2 rule and the bump rules (§3.3), reuse on re-run, rate limit,
       prerelease timestamp uniqueness. `POST /v1/packages/{eco}/{name}/versions:next`, problem+json errors with a
-      `code`. Anonymous access only with `Versioneer:Api:AllowAnonymous=true` until Phase 2.
+      `code`. Anonymous access only with `Versioneer:Api:AllowAnonymous=true` until Phase 2. *(Superseded: the
+      allocation, line, rate limit and timestamps.)*
 - [x] Tests: N parallel requests give distinct versions that only go up, re-runs get the same version, retried bumps
       don't bump twice, maintenance lines, and all test vectors pass. Concurrency tests run against **two server
       instances** sharing one database. Bump vectors run in memory and against PostgreSQL (except the two that set the
@@ -890,14 +890,15 @@ Each phase ends with something usable and tested. The estimates assume one devel
 - [x] Versioning schemes (§3.2, ADR 0010), before the endpoints: `three-part`, `four-part` and `calendar:<pattern>` in
       the domain, with the line and bump rules per scheme; validation against the ecosystem; the package's scheme in a
       migration; `scheme` replaces `mode` in `next`; `forceVersion` and `versionFormat` leave the request;
-      `versions:record`. `Spec/bump-vectors.json` uses `scheme` (31 cases, 10 of them new: schemes and calendar).
+      `versions:record` *(superseded)*. `Spec/bump-vectors.json` uses `scheme` (31 cases, 10 of them new: schemes and
+      calendar).
 - [x] Endpoints (§9), OpenAPI, problem+json, rate limiting, audit log. Import takes uploaded lists (server fetching
-      is Phase 5).
+      is Phase 5) *(superseded: the package, version and import endpoints)*.
 - [x] `/v1/auth/token` with the deploy-key assertion (RFC 7523) and `jti` replay protection in Postgres. Deploy keys
-      create claims.
+      create claims. *(Superseded: deploy keys (ADR 0025); the assertion stays for the admin key.)*
 - [x] Shared signing key from configuration, JWKS with current and next key (§12.1).
 - [x] Claim rules (§6.2): patterns, minimum length, overlaps, the protected-names list (`Source/Versioneer.Server/protected-names.yaml`). A
-      default scheme on the claim. Protected names need an admin override until verification (Phase 7).
+      default scheme on the claim *(superseded)*. Protected names need an admin override until verification (Phase 7).
 - [x] Bootstrap admin key for self-host (ADR 0012); `vnr token` signs since Phase 3.
 
 ### Phase 3: `vnr` (≈1–2 weeks)
@@ -905,8 +906,10 @@ Each phase ends with something usable and tested. The estimates assume one devel
       / `latest` / `status` / `import` / `deploy-key` (`generate`, `add`, `list`, `revoke`) / `token` (signing
       assertions, replacing `New-VersioneerToken.ps1`), spt-compatible output formats. `vnr import` with the `git` and
       `file` sources and `--dry-run`. Logic in `Versioneer.Client`; end-to-end tests run `vnr` against a real server.
+      *(Superseded: `next`, `record`, `latest`, `status` and `import` are removed (ADR 0024, Kim, 2026-12-20), and `deploy-key`
+      is `key generate` (ADR 0025).)*
 - [x] Manifest writers: `Directory.Build.props`/csproj, `Cargo.toml`, `package.json`.
-- [x] ~~spt `--versioneer` and `--bump-*` options~~: dropped; `vnr next` gives spt workflows the version (ADR 0014).
+- [x] ~~spt `--versioneer` and `--bump-*` options~~: dropped; `vnr` gives spt workflows the version (ADR 0014).
 - [x] Native AOT binaries + `dotnet tool` package: AOT packages for `win-x64`, `linux-x64`, `linux-arm64`, `osx-arm64`
       and an `any` fallback, built in CI as artifacts; `Source/Build/Test-AotSmoke.ps1` runs the AOT server and `vnr`
       end to end in CI. Not pushed to a feed yet; the package ID is `Versioneer.Tool` **(decided)**.
@@ -915,28 +918,29 @@ Each phase ends with something usable and tested. The estimates assume one devel
 - [x] Token-exchange grant (RFC 8693, ADR 0014): issuer config, JWKS caching, claim mappings for `github`, `gitlab`,
       `entra`, `generic`. Tested against a fake issuer, and in the AOT smoke test.
 - [x] Trust policies (CLI, `vnr trust apply -f`), repository and owner ID pinning, policies create claims. A `bump`
-      permission of its own.
+      permission of its own (no longer guards `vnr` since ADR 0024).
 - [x] `vnr` automatic token detection: GitHub Actions, `VERSIONEER_ID_TOKEN` (GitLab and others), Buildkite, CircleCI.
-- [ ] Migrate the Sundew.Packaging workflow as the first real user. Waits for a running instance (Phase 6 or 8).
+- [ ] ~~Migrate the Sundew.Packaging workflow as the first real user~~: now step 5 of the tag store (below).
 
 ### Phase 5: Feed sources, expected feeds and SPP (≈2 weeks)
 - [x] `Versioneer.Feeds` (§4.1, ADR 0011, ADR 0016) with the `nuget-v3`, `npm` and `cargo-sparse` sources, shared by
       the server and `vnr`. Each source tested against recorded registry responses, including unlisted, yanked and
-      unpublished versions.
+      unpublished versions. *(Superseded.)*
 - [x] Allow-list and SSRF guard for server-side fetching (`Versioneer:Feeds:*`). Observation state and published
-      time (migration 0004, Phase 2); re-imports now update them.
-- [x] `versions:import` with upload or server fetch; `vnr import --from nuget-v3|npm|cargo-sparse`, `--fetch-on-server`.
+      time (migration 0004, Phase 2); re-imports now update them. *(Superseded.)*
+- [x] `versions:import` with upload or server fetch; `vnr import --from nuget-v3|npm|cargo-sparse`,
+      `--fetch-on-server`. *(Superseded: `vnr import` is removed (Kim, 2026-12-20), `versions:import` with step
+      3.)*
 - [x] Expected feeds per package (ADR 0017): storage, `GET/PUT …/feeds`, `vnr feeds list|add|remove|sync`, nuget.org
-      as the default for `nuget` packages. Co-versioned IDs and `expectedFeeds` in `versioneer.yml` still to come.
+      as the default for `nuget` packages. *(Superseded.)*
 - [x] Watcher on those sources (ADR 0017): a job table claimed with `FOR UPDATE SKIP LOCKED`, import on package
       creation before the first allocation, post-allocation checks with backoff, the daily sync and `…/feeds:sync`,
-      `seen`/`gap`/`unknown`, versions pushed outside Versioneer, safe re-bump.
+      `seen`/`gap`/`unknown`, versions pushed outside Versioneer, safe re-bump. *(Superseded, with the job table.)*
 - [x] Self-host only: encrypted read-only credentials for private feeds (ADR 0018): AES-256-GCM with
       `Versioneer:Feeds:CredentialKey`, `/v1/feed-credentials`, `vnr feed-credentials`; `vnr import` reads a feed's
-      credential from `VERSIONEER_FEED_TOKEN` or `VERSIONEER_FEED_USERNAME`/`PASSWORD`.
-- [ ] SPP: the CI pipeline of ADR 0022 (`SppForceVersion`, `SppReleaseNotesFile`), fallback rules (§11), the
-      multi-package check (§10.4). SPP's tests run the test vectors. `SppVersioneer` for local builds and the offline
-      cache are dropped (ADR 0022).
+      credential from `VERSIONEER_FEED_TOKEN` or `VERSIONEER_FEED_USERNAME`/`PASSWORD`. *(Superseded.)*
+- [ ] SPP: ~~the server seam, fallback rules and the multi-package check~~ (superseded); the CI pipeline of ADR 0022
+      (`SppForceVersion`, `SppReleaseNotesFile`) and reading pending markers move to step 2 of the tag store.
 
 ### Phase 6: Container and self-host (≈1 week)
 - [x] Multi-arch image, non-root, healthchecks, configuration through env/appsettings, migrations run on startup
@@ -947,19 +951,75 @@ Each phase ends with something usable and tested. The estimates assume one devel
       CI starts the compose stack.
 - [x] Deployment templates: Azure (Bicep, Container Apps + PostgreSQL Flexible) and Fly.io + Neon (`fly.toml`), in
       `Deployment/`; built and checked in CI.
+- [x] A setup without a monthly bill for a trial (2026-12-20): `Deployment/azure/free.bicep`, one container app and an
+      Azure SQL database of the free offer, which both sleep when idle ([guide](azure-free.md)). For it the server
+      runs on SQL Server too (ADR 0026), and `vnr prepare` waits for a sleeping server. Not deployed yet. Making it
+      showed that the server couldn't connect to any PostgreSQL that requires TLS (Npgsql's slim data source leaves TLS
+      out), so no cloud template could have worked: fixed, with a test.
+- [x] IIS on a Windows web host ([guide](iis.md), ADR 0027), for a trial at a cheap host. It runs at https://versioneer.net,
+  released and deployed from GitHub (ADR 0028).
 - [ ] Deploy each template once (needs an Azure subscription and a Fly.io account).
 - [x] GHCR publish with SBOM, provenance, cosign: for a release tag or a manual run of the workflow.
 - [x] Unraid templates and a demo guide (`Deployment/unraid`, `Documentation/unraid.md`); `vnr account create|list`;
       the server waits up to a minute for a database that is still starting.
 
+### Leases, release base and patch steps (ADR 0021 to ADR 0023)
+- [x] The commit of each version (ADR 0021), the package lease with `vnr prepare`, `vnr conclude` and the lease keeper
+      (ADR 0022), patch steps and hotfixes (ADR 0023), the stage file (ADR 0019) and forced versions (ADR 0020).
+      The lease stays; the base stored on the lease and the allocation under it are superseded by ADR 0024.
+
+### The tag store (ADR 0024)
+- [x] **Step 1: the `vnr` client** (built 2026-12-20). `ReleaseRules` and `ReleaseNumbering` in `Versioneer.Domain`
+      (§5.3), the server's `NextVersionService` calling `ReleaseRules`. The git store in
+      `Versioneer.Client/ReleaseStore/` (`GitReleaseStore` behind `IReleaseStore`, `GitRepositoryHistory` behind
+      `IRepositoryHistory`): release tags and pending markers, the scoped fetch, `ls-remote` for prereleases,
+      create-only reservation read back, atomic complete with the ordered fallback. `vnr prepare` and `vnr conclude`
+      on the git store (`--analysis`, re-runs by run trailers, the fence), the new `vnr complete`, run identities
+      from six CI systems, the built-in stage `none`, the `versioneer.yml` keys `patchStep`, `tagPattern`,
+      `markerPrefix` and `remote`. `vnr next` and `vnr record` removed (decision 13), `vnr latest`, `vnr status` and
+      `vnr import` removed (Kim, 2026-12-20). Tested on scratch git repositories with a local bare remote and as CI
+      jobs against a real server (`VnrLeaseTests`, `VnrTests`, `VnrTrustTests`).
+- [x] **Step 2: SPP and spt read pending markers** (built 2026-12-20 in Sundew.Packaging, branch `pending-markers`).
+      They count every release tag and every `refs/versioneer/pending/<tag name>` as taken, merged or not, so a version
+      they compute never takes a reserved one; for release notes only tags are releases. Only with
+      `SppReleaseTagFormat`, and only for markers the clone has fetched (SPP's README, 3.8).
+- [x] **SPP's tests run the test vectors** (built 2026-12-20, split off from step 2). `SppVectorGenerator` compiles again
+      and gives the same 65 cases. SPP's tests run copies of both files: `test-vectors.json` twice, with the known
+      versions on the feed and as release tags, and `bump-vectors.json` through `spt version`, without the calendar
+      cases. Five requests are meant to differ and are pinned with what SPP does: four `OutOfOrder`, a rule SPP doesn't
+      have, and a `patch` bump of a four-part version, which SPP treats like `none`.
+- [x] **Step 3: server shrink** (built 2026-12-20, ADR 0025). The server keeps the lease, accounts, claims, trust
+      policies, OIDC, the admin key and the audit log. Deleted: the stored versions and the allocation, record, import,
+      version, line, package, feed, feed credential and deploy key endpoints, `PUT …/leases/{id}/base`, the feed worker,
+      `Versioneer.Feeds`, `vnr feeds`, `vnr feed-credentials` and `vnr deploy-key` (`generate` is `vnr key generate`),
+      and the patch step check of `vnr prepare`. The schema is one migration, `0001_initial`: Versioneer
+      was never deployed, so there is nothing to upgrade. `Spec/bump-vectors.json` is format 3: only what
+      `ReleaseNumbering` numbers.
+- [x] **Step 4: `vnr tag` tools** (built 2026-12-20, ADR 0024 decision 14): `list`, `fetch`, `check`, `create` (a
+      release tag for a version published outside the pipeline) and `prune` (pending markers no run will complete, by
+      what a NuGet v3 feed has; a dry run without `--apply`). Tried on GitHub and nuget.org with a native `vnr`.
+- [ ] **Step 5: switch the Sundew pipelines** to §14, the first real users (Phase 4's last item). Needs a running
+      instance (Phase 6's templates deployed, or Phase 8) and `Versioneer.Tool` on a feed. Before that package is
+      published, look at Linux: its `linux-x64` build needs the glibc of the machine that linked it (`ubuntu-latest`),
+      and NuGet's RID graph prefers it over the `any` package on Alpine, where it can't start. Add `linux-musl-*`
+      packages and link against an older glibc, or document what is supported.
+      The first one is Sundew.Reactive (one package no other Sundew repository uses). A draft is on its local branch
+      `versioneer-pipeline` (2026-12-20, not pushed): `main` stays a prerelease stage, `=> release` and the `release` tag
+      release, `sva` gives the bump, and `vnr` is built from source until its package is published. Its steps ran locally
+      on Linux with a local server, a bare remote and a faked publish; it has not run on GitHub.
+- [ ] Later: other git hosts behind `IRepositoryHistory` and `IReleaseStore`; several units per repository (tags
+      `<Unit>/v.X`, `SppReleaseUnit`); rulesets on tags and `refs/versioneer/*`
+      on GitHub (the rest is tested there, ADR 0024 "Tested on GitHub").
+
 ### Phase 7: Accounts, domains and UI (≈2 weeks)
 - [ ] Sign-in: GitHub, Microsoft, Google, GitLab.com (public instance), generic OIDC (self-host). CLI device flow.
       Explicit identity linking. Data Protection key ring in Postgres (§12.1).
-- [ ] Organizations, roles, DNS TXT domain verification with regular re-checks, joining by verified email domain.
+- [ ] Organizations, roles, DNS TXT domain verification with regular re-checks (needs a job table of its own, §12.1),
+      joining by verified email domain.
 - [ ] Protected-name claims (§6.3), by verified domain or by GitHub org ownership (org pinned by ID, re-checked).
       Registry-evidence checks for existing NuGet names, with a manual review queue.
-- [ ] Minimal UI: packages, the current line, version history with `seen`/`gap`, claims, trust policies, deploy keys,
-      domains, audit log.
+- [ ] Minimal UI: packages and their leases, claims, trust policies, domains, audit log. ~~The current
+      line and the version history with `seen`/`gap`~~ (superseded: the history is the repository's tags).
 
 ### Phase 8: Public instance launch (≈1 week)
 - [ ] Bicep: Azure Container Apps (at least 2 replicas across zones) + Azure PostgreSQL Flexible D2ds_v5 with the
@@ -970,13 +1030,16 @@ Each phase ends with something usable and tested. The estimates assume one devel
 - [ ] Terms, privacy and GDPR (export and deletion), name-dispute process.
 
 ### Later
-- [ ] npm and cargo writers polished. The `pypi` ecosystem with the `pypi-simple` source; the `maven` and `oci`
-      sources. `cargo versioneer`, Python and Gradle plugins.
-- [ ] Vault/HSM signers for deploy keys. Passkeys.
+- [ ] npm and cargo writers polished; `pyproject.toml`, `gradle.properties` and `pom.xml` writers. The `pypi`
+      ecosystem. `cargo versioneer`, Python and Gradle plugins. ~~The `pypi-simple`, `maven` and `oci` feed
+      sources~~ (superseded with the feeds).
+- [ ] Vault/HSM signers for the admin key. Passkeys.
 - [ ] Detection of lookalike names for protected names.
-- [ ] Webhooks: notify when a version is first seen in its feed.
-- [ ] Opt-in "dense" mode with leases, only if someone needs consecutive numbers.
-- [ ] Calendar schemes: a time zone per package, ISO-week patterns.
+- [ ] ~~Webhooks: notify when a version is first seen in its feed~~ (superseded with the feeds).
+- [ ] ~~Opt-in "dense" mode with leases~~ (superseded: stable builds take the lease, and a skipped publish frees its
+      number).
+- [ ] Calendar schemes: ISO-week patterns. ~~A time zone per package~~: the period comes from the runner's clock in
+      UTC (§3.2).
 
 ## 16. Open questions
 
@@ -986,3 +1049,14 @@ Each phase ends with something usable and tested. The estimates assume one devel
 4. ~~**Org verification through GitHub**~~: decided, GitHub org ownership is enough for entries that list the org
    (§6.3, ADR 0005).
 5. ~~**Cross-ecosystem claims**~~: decided, claims are per ecosystem by default, with `*:Sundew*` as an opt-in (§6.2).
+6. **ADR 0024's unconfirmed choices.** The choices made while specifying and building step 1 are Kim's to confirm;
+   they are listed in ADR 0024 under "Choices not yet confirmed by Kim".
+7. ~~**The scope of the server shrink (step 3)**~~: decided and built (ADR 0025). No package settings stay, feed
+   credentials and `Versioneer.Feeds` go (Kim, 2026-12-20), and so do deploy keys, for which nothing was left.
+8. **Stable builds without the server** (§11): fail, as now, or go on without the lease (the create-only push still
+   refuses a taken version, but A may change between the analysis and the reservation).
+9. **Hosts and the marker namespace** (ADR 0024 R6): GitHub accepts and shows `refs/versioneer/*`, so the default
+   `markerPrefix` can stay for it. Open: hosts that hide or refuse the namespace, and GitHub rulesets.
+10. **Prerelease labels from the runner's clock** (ADR 0024 R3): two runs of a line in the same second get the same
+    label.
+11. **ADR 0025's unconfirmed choices**, listed there under "Choices not yet confirmed by Kim".

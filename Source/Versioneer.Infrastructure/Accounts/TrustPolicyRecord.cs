@@ -19,9 +19,9 @@ using Versioneer.Domain.Trust;
 /// <param name="Pattern">The names it covers; claimed for the account.</param>
 /// <param name="Issuer">The configured issuer's name, e.g. <c>github</c>.</param>
 /// <param name="Match">What it matches in a job's identity.</param>
-/// <param name="AllowStable">Whether matching jobs may allocate stable versions.</param>
-/// <param name="AllowPrerelease">Whether matching jobs may compute prereleases.</param>
-/// <param name="AllowBump">Whether matching jobs may bump the line.</param>
+/// <param name="AllowStable">Whether matching jobs may take leases, which stable versions need.</param>
+/// <param name="AllowPrerelease">Whether the policy allows prereleases; it authorizes nothing, since they are numbered without the server (ADR 0024).</param>
+/// <param name="AllowBump">Whether the policy allows bumps; it authorizes nothing, since the build decides the bump (ADR 0024).</param>
 /// <param name="CreatedAt">When it was created.</param>
 /// <param name="UpdatedAt">When it was last changed.</param>
 public sealed record TrustPolicyRecord(
@@ -42,9 +42,9 @@ public sealed record TrustPolicyRecord(
 /// <param name="Name">The policy's name.</param>
 /// <param name="Issuer">The configured issuer's name.</param>
 /// <param name="Match">What it matches.</param>
-/// <param name="AllowStable">Whether matching jobs may allocate stable versions.</param>
-/// <param name="AllowPrerelease">Whether matching jobs may compute prereleases.</param>
-/// <param name="AllowBump">Whether matching jobs may bump the line.</param>
+/// <param name="AllowStable">Whether matching jobs may take leases, which stable versions need.</param>
+/// <param name="AllowPrerelease">Whether the policy allows prereleases; it authorizes nothing, since they are numbered without the server (ADR 0024).</param>
+/// <param name="AllowBump">Whether the policy allows bumps; it authorizes nothing, since the build decides the bump (ADR 0024).</param>
 /// <param name="RepositoryId">The repository's ID to pin, or <c>null</c> to pin it on first use. Needs an exact repository.</param>
 /// <param name="OwnerId">The owner's ID to pin, or <c>null</c> to pin it on first use.</param>
 public sealed record NewTrustPolicy(

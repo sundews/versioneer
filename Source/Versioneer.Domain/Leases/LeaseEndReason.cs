@@ -13,9 +13,6 @@ public enum LeaseEndReason
     /// <summary>Its holder released it (<c>DELETE</c>), or left the waiting line.</summary>
     Released,
 
-    /// <summary>A stable version was allocated or recorded with it.</summary>
-    Allocated,
-
     /// <summary>A held lease that wasn't renewed within the expiry time.</summary>
     Expired,
 

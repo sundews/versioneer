@@ -9,7 +9,6 @@ namespace Versioneer.Server.Api;
 
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.HttpResults;
@@ -28,27 +27,20 @@ internal static class Problems
     public static ProblemHttpResult Create(int status, string code, string detail) =>
         TypedResults.Problem(detail, statusCode: status, title: code, extensions: new Dictionary<string, object?> { ["code"] = code });
 
-    /// <summary>Maps a versioning error; <c>LeaseHeld</c> adds <c>Retry-After</c> (ADR 0022).</summary>
+    /// <summary>Maps a versioning error.</summary>
     /// <param name="exception">The exception.</param>
     /// <returns>The result.</returns>
-    public static IResult From(VersioningException exception)
+    public static ProblemHttpResult From(VersioningException exception)
     {
         ArgumentNullException.ThrowIfNull(exception);
         var status = exception.Error switch
         {
             VersioningError.UnknownEcosystem or VersioningError.LeaseNotFound => StatusCodes.Status404NotFound,
-            VersioningError.InvalidVersion or VersioningError.VersionNotInScheme => StatusCodes.Status422UnprocessableEntity,
-            VersioningError.RateLimited => StatusCodes.Status429TooManyRequests,
             VersioningError.LeaseRequiresWorkload or VersioningError.LeaseOwnedByAnotherRun => StatusCodes.Status403Forbidden,
             VersioningError.LeaseEnded => StatusCodes.Status410Gone,
-            VersioningError.SchemeMismatch or VersioningError.OperationNotSupportedForScheme or VersioningError.VersionExists
-                or VersioningError.LeaseHeld or VersioningError.LeaseLost or VersioningError.LeaseNotHeld or VersioningError.LeaseBaseConflict
-                or VersioningError.OutOfOrder or VersioningError.HotfixNotAllowed or VersioningError.HotfixRoomTaken
-                or VersioningError.HotfixRoomFull => StatusCodes.Status409Conflict,
             _ => StatusCodes.Status400BadRequest,
         };
-        var problem = Create(status, exception.Error.ToString(), exception.Message);
-        return exception.RetryAfter is { } retryAfter ? new RetryAfterResult(problem, retryAfter) : problem;
+        return Create(status, exception.Error.ToString(), exception.Message);
     }
 
     /// <summary>Maps a management error.</summary>
@@ -57,12 +49,9 @@ internal static class Problems
     public static ProblemHttpResult From(ManagementException exception) => Create(
         exception.Error switch
         {
-            ManagementError.AccountNotFound or ManagementError.ClaimNotFound or ManagementError.DeployKeyNotFound or ManagementError.PackageNotFound
-                or ManagementError.TrustPolicyNotFound or ManagementError.FeedPackageNotFound or ManagementError.VersionNotFound
-                or ManagementError.FeedCredentialNotFound => StatusCodes.Status404NotFound,
-            ManagementError.AccountExists or ManagementError.ClaimConflict or ManagementError.ProtectedName or ManagementError.DeployKeyExists
-                or ManagementError.PackageExists or ManagementError.SchemeChangeRejected or ManagementError.TrustPolicyExists => StatusCodes.Status409Conflict,
-            ManagementError.FeedUnavailable => StatusCodes.Status502BadGateway,
+            ManagementError.AccountNotFound or ManagementError.TrustPolicyNotFound => StatusCodes.Status404NotFound,
+            ManagementError.AccountExists or ManagementError.ClaimConflict or ManagementError.ProtectedName
+                or ManagementError.TrustPolicyExists => StatusCodes.Status409Conflict,
             _ => StatusCodes.Status400BadRequest,
         },
         exception.Error.ToString(),
@@ -90,20 +79,6 @@ internal static class Problems
         }
 
         return caller.IsAdmin ? null : Forbidden("This needs the admin key until maintainers can sign in (Phase 7).");
-    }
-}
-
-/// <summary>A result with a <c>Retry-After</c> header in whole seconds.</summary>
-/// <param name="inner">The result.</param>
-/// <param name="retryAfter">How long the client should wait.</param>
-internal sealed class RetryAfterResult(IResult inner, TimeSpan retryAfter) : IResult
-{
-    /// <inheritdoc/>
-    public Task ExecuteAsync(HttpContext httpContext)
-    {
-        ArgumentNullException.ThrowIfNull(httpContext);
-        httpContext.Response.Headers.RetryAfter = Math.Max(1, (int)Math.Ceiling(retryAfter.TotalSeconds)).ToString(CultureInfo.InvariantCulture);
-        return inner.ExecuteAsync(httpContext);
     }
 }
 

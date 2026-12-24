@@ -9,10 +9,11 @@ namespace Versioneer.Server.Development.Tests;
 
 using System;
 using System.Collections.Generic;
+using System.Data.Common;
 using System.IO;
+using System.Net;
 using System.Net.Http;
-using System.Security.Cryptography;
-using System.Text.Json.Nodes;
+using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
 using AwesomeAssertions;
@@ -61,7 +62,7 @@ public sealed class HostingTests
         HealthCheck.Url(target, ports).ToString().Should().Be(expected);
 
     [Test]
-    [RequiresPostgres]
+    [RequiresDatabase]
     public async Task The_health_check_reports_a_running_and_a_missing_server()
     {
         await using var database = await ScratchDatabase.CreateAsync();
@@ -77,61 +78,130 @@ public sealed class HostingTests
     }
 
     [Test]
-    public async Task A_database_that_cannot_be_reached_is_waited_for_until_the_timeout()
+    [Arguments("postgres", "Host=127.0.0.1;Port=9;Username=x;Password=x;Database=x;Timeout=1")]
+    [Arguments("SqlServer", "Server=tcp:127.0.0.1,9;User ID=x;Password=x;Database=x;Connect Timeout=1;Connect Retry Count=0")]
+    [Arguments("sqlserver", "Server=tcp:no-such-host.invalid,1433;User ID=x;Password=x;Database=x;Connect Timeout=1;Connect Retry Count=0")]
+    public async Task A_database_that_cannot_be_reached_is_waited_for_until_the_timeout(string provider, string connectionString)
     {
         var started = System.Diagnostics.Stopwatch.StartNew();
 
-        var start = async () => await ServerInstance.StartAsync("Host=127.0.0.1;Port=9;Username=x;Password=x;Database=x;Timeout=1", false, "--Versioneer:Database:StartupTimeoutSeconds=3");
+        var start = async () => await ServerInstance.StartAsync(connectionString, false, $"--{ServerApp.ProviderKey}={provider}", "--Versioneer:Database:StartupTimeoutSeconds=3");
 
-        await start.Should().ThrowAsync<Npgsql.NpgsqlException>();
+        await start.Should().ThrowAsync<DbException>();
         started.Elapsed.Should().BeGreaterThan(TimeSpan.FromSeconds(2)).And.BeLessThan(TimeSpan.FromSeconds(30));
     }
 
     [Test]
-    [RequiresPostgres]
+    [RequiresDatabase]
     public async Task Forwarded_addresses_are_used_only_from_known_proxy_networks()
     {
+        // The rate limit per address shows which address the server sees: one request a minute for each.
+        const string limit = "--Versioneer:RateLimits:PerAddressPerMinute=1";
         await using var database = await ScratchDatabase.CreateAsync();
-        await using var behindProxy = await ServerInstance.StartAsync(database.ConnectionString, false, "--Versioneer:ForwardedHeaders:KnownNetworks:0=127.0.0.0/8");
-        var admin = await behindProxy.AdminTokenAsync();
-        await behindProxy.SendAsync(HttpMethod.Post, "/v1/accounts", new JsonObject { ["name"] = "acme", ["kind"] = "organization" }, admin);
-        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-        var created = await behindProxy.SendAsync(
-            HttpMethod.Post,
-            "/v1/accounts/acme/deploy-keys",
-            new JsonObject
-            {
-                ["name"] = "office",
-                ["publicKey"] = key.ExportSubjectPublicKeyInfoPem(),
-                ["patterns"] = new JsonArray("nuget/Acme*"),
-                ["allowedNetworks"] = new JsonArray("10.20.0.0/16"),
-                ["expiresAt"] = DateTime.UtcNow.AddDays(30).ToString("O"),
-            },
-            admin);
-        var keyId = created.Body.GetProperty("id").GetString()!;
+        await using var behindProxy = await ServerInstance.StartAsync(database.ConnectionString, false, limit, "--Versioneer:ForwardedHeaders:KnownNetworks:0=127.0.0.0/8");
+        await using var direct = await ServerInstance.StartAsync(database.ConnectionString, false, limit);
 
-        var direct = await behindProxy.TokenAsync(key, keyId);
-        var forwarded = await TokenFromAsync(behindProxy, key, keyId, "10.20.1.5");
-        var elsewhere = await TokenFromAsync(behindProxy, key, keyId, "192.0.2.7");
+        var first = await InfoFromAsync(behindProxy, "10.20.1.5");
+        var other = await InfoFromAsync(behindProxy, "192.0.2.7");
+        var firstAgain = await InfoFromAsync(behindProxy, "10.20.1.5");
+        var spoofed = await InfoFromAsync(direct, "10.20.1.5");
+        var spoofedOther = await InfoFromAsync(direct, "192.0.2.7");
         var badNetwork = async () => await ServerInstance.StartAsync(database.ConnectionString, false, "--Versioneer:ForwardedHeaders:KnownNetworks:0=10.0.0.0");
 
-        direct.Status.Should().Be(401);
-        forwarded.Should().Be(200);
-        elsewhere.Should().Be(401);
+        first.Should().Be(200);
+        other.Should().Be(200, "the proxy forwarded another address");
+        firstAgain.Should().Be(429);
+        spoofed.Should().Be(200);
+        spoofedOther.Should().Be(429, "without a known proxy the header is ignored: both requests come from the same address");
         await badNetwork.Should().ThrowAsync<InvalidOperationException>().WithMessage("*'10.0.0.0' isn't a CIDR range*");
     }
 
-    private static async Task<int> TokenFromAsync(ServerInstance server, ECDsa key, string keyId, string forwardedFor)
+    [Test]
+    public async Task A_SQL_Server_port_that_hangs_up_is_waited_for_and_tried_again_each_time()
     {
-        using var request = new HttpRequestMessage(HttpMethod.Post, new Uri(server.TokenUrl))
+        // As a published Docker port does while SQL Server starts. The pool would repeat its last error without trying.
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var calls = 0;
+        using var stop = new CancellationTokenSource();
+        var hangUp = Task.Run(async () =>
         {
-            Content = new FormUrlEncodedContent(new Dictionary<string, string>
+            while (!stop.IsCancellationRequested)
             {
-                ["grant_type"] = "client_credentials",
-                ["client_assertion_type"] = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
-                ["client_assertion"] = TestKeys.Assertion(key, keyId, server.TokenUrl),
-            }),
-        };
+                using var client = await listener.AcceptTcpClientAsync(stop.Token);
+                Interlocked.Increment(ref calls);
+            }
+        });
+        var connectionString = $"Server=tcp:127.0.0.1,{((IPEndPoint)listener.LocalEndpoint).Port};User ID=x;Password=x;Database=x;Connect Timeout=5;Connect Retry Count=0";
+
+        var start = async () => await ServerInstance.StartAsync(connectionString, false, $"--{ServerApp.ProviderKey}=sqlserver", "--Versioneer:Database:StartupTimeoutSeconds=5");
+
+        await start.Should().ThrowAsync<DbException>();
+        await stop.CancelAsync();
+        await hangUp.ContinueWith(_ => { }, TaskScheduler.Default);
+        calls.Should().BeGreaterThan(2);
+    }
+
+    [Test]
+    [RequiresDatabase]
+    public async Task With_StartFirst_the_server_answers_503_until_its_database_is_there()
+    {
+        await using var database = await ScratchDatabase.CreateAsync();
+        await database.SetAvailableAsync(false);
+        await using var server = await ServerInstance.StartAsync(database.ConnectionString, false, "--Versioneer:Database:StartFirst=true");
+
+        (await server.SendAsync(HttpMethod.Get, "/v1/info")).Status.Should().Be(200);
+        using (var live = await server.Client.GetAsync(new Uri("/health/live", UriKind.Relative)))
+        {
+            ((int)live.StatusCode).Should().Be(200);
+        }
+
+        using (var early = await server.Client.GetAsync(new Uri("/v1/accounts", UriKind.Relative)))
+        {
+            ((int)early.StatusCode).Should().Be(503);
+            early.Headers.RetryAfter!.Delta.Should().Be(TimeSpan.FromSeconds(5));
+            (await early.Content.ReadAsStringAsync()).Should().Contain("DatabaseUnavailable");
+        }
+
+        await database.SetAvailableAsync(true);
+        var ready = 503;
+        for (var attempt = 0; attempt < 120 && ready == 503; attempt++)
+        {
+            await Task.Delay(250);
+            using var response = await server.Client.GetAsync(new Uri("/health/ready", UriKind.Relative));
+            ready = (int)response.StatusCode;
+        }
+
+        ready.Should().Be(200);
+        (await server.AdminTokenAsync()).Should().NotBeEmpty("the database is migrated");
+    }
+
+    [Test]
+    public async Task Secret_files_come_from_the_named_folder_or_from_the_sites_own()
+    {
+        var application = Path.Combine(Path.GetTempPath(), "site");
+
+        SecretFiles.FindDirectory("own", application).Should().Be(Path.Combine(application, "own"));
+        SecretFiles.FindDirectory(string.Empty, application).Should().BeEmpty();
+        if (OperatingSystem.IsWindows() || !Directory.Exists(SecretFiles.DefaultDirectory))
+        {
+            SecretFiles.FindDirectory(null, application).Should().Be(Path.Combine(application, "App_Data", "secrets"));
+        }
+
+        await Task.CompletedTask;
+    }
+
+    [Test]
+    public async Task An_unknown_database_provider_is_refused()
+    {
+        var start = async () => await ServerInstance.StartAsync("x", false, $"--{ServerApp.ProviderKey}=oracle");
+
+        await start.Should().ThrowAsync<InvalidOperationException>().WithMessage("Versioneer:Database:Provider: 'oracle' isn't a provider. Use postgres or sqlserver.");
+    }
+
+    private static async Task<int> InfoFromAsync(ServerInstance server, string forwardedFor)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, new Uri("/v1/info", UriKind.Relative));
         request.Headers.Add("X-Forwarded-For", forwardedFor);
         using var response = await server.Client.SendAsync(request);
         return (int)response.StatusCode;

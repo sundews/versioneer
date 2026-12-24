@@ -54,11 +54,7 @@ public class SpecFilesTests
         foreach (var testCase in document.RootElement.GetProperty("cases").EnumerateArray())
         {
             var id = testCase.GetProperty("id").GetString();
-            var scheme = testCase.GetProperty("state").GetProperty("scheme");
-            if (scheme.ValueKind != JsonValueKind.Null)
-            {
-                VersioningScheme.TryParse(scheme.GetString(), out _, out var error).Should().BeTrue($"case {id}: {error}");
-            }
+            VersioningScheme.TryParse(testCase.GetProperty("state").GetProperty("scheme").GetString(), out _, out var error).Should().BeTrue($"case {id}: {error}");
 
             foreach (var request in testCase.GetProperty("requests").EnumerateArray())
             {

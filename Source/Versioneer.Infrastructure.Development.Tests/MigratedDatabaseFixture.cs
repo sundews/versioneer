@@ -8,8 +8,8 @@
 namespace Versioneer.Infrastructure.Development.Tests;
 
 using System;
+using System.Data.Common;
 using System.Threading.Tasks;
-using Npgsql;
 using TUnit.Core.Interfaces;
 using Versioneer.Development.Testing;
 
@@ -17,36 +17,53 @@ using Versioneer.Development.Testing;
 /// A migrated scratch database shared by the tests of one class (<c>[ClassDataSource(Shared = SharedType.PerClass)]</c>).
 /// TUnit runs those tests in parallel, so each test uses its own package and account names.
 /// </summary>
-public sealed class MigratedDatabaseFixture : IAsyncInitializer, IAsyncDisposable
+public abstract class MigratedDatabaseFixture(DatabaseProvider provider, bool snapshot = false) : IAsyncInitializer, IAsyncDisposable
 {
-    private ScratchDatabase? database;
-    private NpgsqlDataSource? dataSource;
+    private ScratchDatabase? scratch;
+    private VersioneerDatabase? database;
 
-    public ScratchDatabase Database => this.database!;
+    public ScratchDatabase Scratch => this.scratch!;
 
-    public NpgsqlDataSource DataSource => this.dataSource!;
+    public VersioneerDatabase Database => this.database!;
 
     public async Task InitializeAsync()
     {
-        if (TestDatabase.AdminConnectionString == null)
+        if (TestDatabase.IsConfigured(provider))
         {
-            return;
+            this.scratch = await ScratchDatabase.CreateMigratedAsync(provider, snapshot);
+            this.database = this.scratch.Open();
         }
-
-        this.database = await ScratchDatabase.CreateMigratedAsync();
-        this.dataSource = this.database.CreateDataSource();
     }
 
     public async ValueTask DisposeAsync()
     {
-        if (this.dataSource != null)
-        {
-            await this.dataSource.DisposeAsync();
-        }
-
         if (this.database != null)
         {
             await this.database.DisposeAsync();
         }
+
+        if (this.scratch != null)
+        {
+            await this.scratch.DisposeAsync();
+        }
+
+        GC.SuppressFinalize(this);
+    }
+
+    /// <summary>Runs SQL with the parameters <c>$1</c>, <c>$2</c>, … and reads the first row.</summary>
+    public async Task<T> QueryAsync<T>(string sql, Func<DbDataReader, T> read, params object?[] parameters)
+    {
+        await using var connection = await this.Database.DataSource.OpenConnectionAsync();
+        await using var command = this.Database.Command(connection, null, sql, parameters);
+        await using var reader = await command.ExecuteReaderAsync();
+        return await reader.ReadAsync() ? read(reader) : throw new InvalidOperationException("No row: " + sql);
+    }
+
+    /// <summary>Runs SQL with the parameters <c>$1</c>, <c>$2</c>, ….</summary>
+    public async Task<int> ExecuteAsync(string sql, params object?[] parameters)
+    {
+        await using var connection = await this.Database.DataSource.OpenConnectionAsync();
+        await using var command = this.Database.Command(connection, null, sql, parameters);
+        return await command.ExecuteNonQueryAsync();
     }
 }

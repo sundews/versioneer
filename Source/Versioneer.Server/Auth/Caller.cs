@@ -14,11 +14,11 @@ using Microsoft.AspNetCore.Http;
 using Versioneer.Domain.Names;
 
 /// <summary>Who is calling, from the access token (plan §7).</summary>
-/// <param name="Subject">The token's subject: <c>deploy-key:dk_…</c>, <c>oidc:github:owner/repo</c>, <c>admin</c>, or <c>anonymous</c>.</param>
+/// <param name="Subject">The token's subject: <c>oidc:github:owner/repo</c>, <c>admin</c>, or <c>anonymous</c>.</param>
 /// <param name="AccountId">The account the caller acts for, or <c>null</c>.</param>
 /// <param name="IsAdmin">Whether the caller is the bootstrap admin (or anonymous development access).</param>
-/// <param name="Grants">What the caller may version.</param>
-/// <param name="RunIdentity">The CI run, so a re-run gets the same version (plan §3.4).</param>
+/// <param name="Grants">The packages the caller may take leases of.</param>
+/// <param name="RunIdentity">The CI run, so a re-run gets its lease back (plan §3.4), or <c>null</c>.</param>
 /// <param name="Commit">
 /// The commit from the CI job's OIDC token (its <c>sha</c>), lower case, or <c>null</c>. A request's body that names
 /// another commit fails with <c>CommitMismatch</c> (ADR 0022).
@@ -33,7 +33,7 @@ internal sealed record Caller(string Subject, long? AccountId, bool IsAdmin, IRe
     /// <summary>Gets an unauthenticated caller.</summary>
     public static Caller Anonymous { get; } = new("anonymous", null, false, [], null);
 
-    /// <summary>Gets the caller for development with <c>Versioneer:Api:AllowAnonymous</c>: full access.</summary>
+    /// <summary>Gets the caller for development with <c>Versioneer:Api:AllowAnonymous</c>: the admin's rights. It can't take a lease, which needs a workload identity.</summary>
     public static Caller Development { get; } = new("anonymous", null, true, [], null);
 
     /// <summary>
@@ -66,41 +66,26 @@ internal sealed record Caller(string Subject, long? AccountId, bool IsAdmin, IRe
         context.Items[ItemKey] = caller;
     }
 
-    /// <summary>Gets a value indicating whether the caller may get versions for a package.</summary>
-    /// <param name="ecosystem">The ecosystem.</param>
-    /// <param name="name">The package name.</param>
-    /// <param name="isStable">Whether a stable version is asked for.</param>
-    /// <returns><c>true</c> if allowed.</returns>
-    public bool CanVersion(string ecosystem, string name, bool isStable) =>
-        this.IsAdmin || this.Grants.Any(x => x.Pattern.Matches(ecosystem, name) && (isStable ? x.Stable : x.Prerelease));
-
-    /// <summary>Gets a value indicating whether the caller may bump a package's line.</summary>
+    /// <summary>
+    /// Gets a value indicating whether a grant with <see cref="Grant.Stable"/> lets the caller take a package's lease,
+    /// which stable versions need. The admin has no grants and can't take one.
+    /// </summary>
     /// <param name="ecosystem">The ecosystem.</param>
     /// <param name="name">The package name.</param>
     /// <returns><c>true</c> if allowed.</returns>
-    public bool CanBump(string ecosystem, string name) =>
-        this.IsAdmin || this.Grants.Any(x => x.Pattern.Matches(ecosystem, name) && x.Bump);
-
-    /// <summary>Gets a value indicating whether the caller may read a private package's versions.</summary>
-    /// <param name="ecosystem">The ecosystem.</param>
-    /// <param name="name">The package name.</param>
-    /// <param name="packageAccountId">The package's account.</param>
-    /// <returns><c>true</c> if allowed.</returns>
-    public bool CanRead(string ecosystem, string name, long? packageAccountId) =>
-        this.IsAdmin
-        || (this.AccountId != null && this.AccountId == packageAccountId)
-        || this.Grants.Any(x => x.Pattern.Matches(ecosystem, name));
+    public bool CanLease(string ecosystem, string name) =>
+        this.Grants.Any(x => x.Pattern.Matches(ecosystem, name) && x.Stable);
 
     /// <summary>Gets the token's <c>scope</c>: <c>admin</c>, or <c>pattern:stable</c>, <c>pattern:prerelease</c> and <c>pattern:bump</c> entries.</summary>
     /// <returns>The scope.</returns>
     public string Scope() => this.IsAdmin ? "admin" : string.Join(' ', this.Grants.SelectMany(x => x.ScopeEntries()));
 }
 
-/// <summary>What a caller may version.</summary>
+/// <summary>What a trust policy allows a caller, as in the token's scope.</summary>
 /// <param name="Pattern">The names.</param>
-/// <param name="Stable">Whether stable versions may be allocated.</param>
-/// <param name="Prerelease">Whether prereleases may be computed.</param>
-/// <param name="Bump">Whether the line may be bumped.</param>
+/// <param name="Stable">Whether leases may be taken, which stable versions need: the only permission that authorizes a request.</param>
+/// <param name="Prerelease">Whether the policy allows prereleases; it authorizes nothing (ADR 0024: they need no server).</param>
+/// <param name="Bump">Whether the policy allows bumps; it authorizes nothing (ADR 0024: the build decides the bump).</param>
 internal sealed record Grant(ClaimPattern Pattern, bool Stable, bool Prerelease, bool Bump)
 {
     /// <summary>Gets the grant's entries in a token's scope.</summary>

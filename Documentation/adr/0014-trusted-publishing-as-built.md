@@ -1,6 +1,11 @@
 # 0014. Trusted publishing, as built in Phase 4
 
 Status: Accepted, 2026-11-29. Plan §7.1, §8, §10, §13, §14. Extends ADR 0004, ADR 0012 and ADR 0013.
+Note (2026-12-20): `vnr next` is removed by ADR 0024 (decision 13); `vnr prepare` and `vnr conclude` match the stage
+from the ref as it did, and a CI job's trust policy now grants the lease `vnr prepare` takes.
+Note (2026-12-20): partly superseded by ADR 0025. Of a policy's `allow`, only `stable` authorizes something: taking the
+lease. `prerelease` and `bump` are still accepted and stored, but authorize nothing. Deploy keys are removed, so a CI
+job has only its OIDC token. `vnr` no longer falls back to anonymous reads when its token is refused.
 
 ## Context
 

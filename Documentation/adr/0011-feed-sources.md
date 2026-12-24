@@ -1,9 +1,14 @@
 # 0011. Import and watch versions from each package manager through feed sources
 
-Status: Accepted, 2026-11-27. Plan §4, §4.1, §5.2, §9, §13. Extends ADR 0003.
+Status: Superseded by ADR 0025, 2026-12-20 (accepted 2026-11-27). Plan §4, §4.1, §5.2, §9, §13. Extended ADR 0003.
 
 Note (2026-11-30): extended by ADR 0016, which records how the first three sources, the fetch guard and server-side
 fetching were built.
+Note (2026-12-20): `vnr import` is removed by ADR 0024 (decision 13), with the `git` and `file` sources and its own
+feed reads: existing releases are their release tags. The server's `versions:import` (an uploaded list or a server
+fetch) and watching stay until the server shrinks.
+Note (2026-12-20): superseded by ADR 0025, the server shrink: the feed sources, `versions:import` and watching are
+removed. Nothing of Versioneer reads a registry any more.
 
 ## Context
 

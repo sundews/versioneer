@@ -75,6 +75,27 @@ public class VersioningSchemeTests
     }
 
     [Test]
+    [Arguments("three-part", "three-part")]
+    [Arguments("  FOUR-part ", "four-part")]
+    [Arguments("Calendar:yyyy.mm.n", "calendar:YYYY.MM.N")]
+    public void ParseFor_ignores_blanks_and_case(string value, string name) =>
+        VersioningScheme.ParseFor(value, new NuGetEcosystem()).Name.Should().Be(name);
+
+    [Test]
+    [Arguments("two-part", "nuget", VersioningError.InvalidRequest, "'two-part' isn't a scheme.*")]
+    [Arguments(" ", "nuget", VersioningError.InvalidRequest, "The scheme is empty.")]
+    [Arguments("four-part", "semver", VersioningError.SchemeNotSupportedForEcosystem, "semver doesn't support four-part: its versions have exactly three parts.")]
+    [Arguments("calendar:YYYY.MM.DD.N", "semver", VersioningError.SchemeNotSupportedForEcosystem, "semver doesn't support calendar:YYYY.MM.DD.N: *")]
+    public void ParseFor_refuses_a_name_that_is_no_scheme_or_that_the_ecosystem_does_not_support(string value, string ecosystem, VersioningError error, string message)
+    {
+        EcosystemRegistry.Default.TryGet(ecosystem, out var resolved).Should().BeTrue();
+
+        var action = () => VersioningScheme.ParseFor(value, resolved!);
+
+        action.Should().Throw<VersioningException>().WithMessage(message).Which.Error.Should().Be(error);
+    }
+
+    [Test]
     public void Calendar_schemes_have_no_bumps_and_no_manual_line()
     {
         var scheme = VersioningScheme.Parse("calendar:YYYY.MM.N");

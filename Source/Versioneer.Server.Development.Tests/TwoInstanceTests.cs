@@ -13,21 +13,21 @@ using System.Net.Http;
 using System.Text.Json.Nodes;
 using System.Threading.Tasks;
 using AwesomeAssertions;
-using NuGet.Versioning;
 using TUnit.Core;
 using Versioneer.Development.Testing;
 
-/// <summary>Two server instances sharing one database, started together, as on two VMs (plan §12.1). Uses development access.</summary>
+/// <summary>Two server instances sharing one database, started together, as on two VMs (plan §12.1).</summary>
 public sealed class TwoInstanceTests
 {
     private ScratchDatabase? database;
+    private FakeOidcIssuer? issuer;
     private ServerInstance? first;
     private ServerInstance? second;
 
     [Before(Test)]
     public async Task InitializeAsync()
     {
-        if (TestDatabase.AdminConnectionString == null)
+        if (!TestDatabase.IsConfigured())
         {
             return;
         }
@@ -36,11 +36,27 @@ public sealed class TwoInstanceTests
         this.database = await ScratchDatabase.CreateAsync();
         try
         {
+            this.issuer = await FakeOidcIssuer.StartAsync();
             var instances = await Task.WhenAll(
-                ServerInstance.StartAsync(this.database.ConnectionString, allowAnonymous: true),
-                ServerInstance.StartAsync(this.database.ConnectionString, allowAnonymous: true));
+                ServerInstance.StartAsync(this.database.ConnectionString, false, this.issuer.ServerArguments()),
+                ServerInstance.StartAsync(this.database.ConnectionString, false, this.issuer.ServerArguments()));
             this.first = instances[0];
             this.second = instances[1];
+            var admin = await this.first.AdminTokenAsync();
+            await this.first.SendAsync(HttpMethod.Post, "/v1/accounts", new JsonObject { ["name"] = "acme", ["kind"] = "organization" }, admin);
+            var policy = new JsonObject
+            {
+                ["name"] = "ci",
+                ["issuer"] = "github",
+                ["match"] = new JsonObject { ["repository"] = "acme/Acme.Tool" },
+                ["allow"] = new JsonArray("stable"),
+            };
+            var applied = await this.first.SendAsync(
+                HttpMethod.Put,
+                "/v1/accounts/acme/trust-policies",
+                new JsonObject { ["package"] = "nuget/Acme*", ["policies"] = new JsonArray(policy) },
+                admin);
+            applied.Status.Should().Be(200, applied.Body.ToString());
         }
         catch
         {
@@ -65,6 +81,12 @@ public sealed class TwoInstanceTests
             this.second = null;
         }
 
+        if (this.issuer != null)
+        {
+            await this.issuer.DisposeAsync();
+            this.issuer = null;
+        }
+
         if (this.database != null)
         {
             await this.database.DisposeAsync();
@@ -73,75 +95,54 @@ public sealed class TwoInstanceTests
     }
 
     [Test]
-    [RequiresPostgres]
-    public async Task Parallel_stable_builds_on_two_instances_get_distinct_versions()
+    [RequiresDatabase]
+    public async Task Parallel_leases_on_two_instances_line_up_behind_one_holder()
     {
-        const int count = 40;
-        (await this.first!.NextAsync("nuget", "Two.Instances", Stable("1.4"))).Status.Should().Be(200);
+        const int count = 20;
+        var tokens = await Task.WhenAll(Enumerable.Range(0, count).Select(i => this.TokenAsync(this.Instance(i), $"{2000 + i}")));
 
-        var results = await Task.WhenAll(Enumerable.Range(0, count).Select(i =>
-            (i % 2 == 0 ? this.first : this.second!).NextAsync("nuget", "Two.Instances", Stable(null))));
+        var results = await Task.WhenAll(Enumerable.Range(0, count).Select(i => this.Instance(i).TakeLeaseAsync("nuget", "Acme.Two", tokens[i])));
 
         results.Should().OnlyContain(x => x.Status == 200);
-        var patches = results.Select(x => NuGetVersion.Parse(x.Body.GetProperty("version").GetString()!).Patch).Order().ToList();
-        patches.Should().Equal(Enumerable.Range(1, count));
+        results.Count(x => x.Body.GetProperty("state").GetString() == "held").Should().Be(1);
+        results.Select(x => x.Body.GetProperty("position").GetInt32()).Should().BeEquivalentTo(Enumerable.Range(0, count));
+        results.Select(x => x.Body.GetProperty("fence").GetInt64()).Should().BeEquivalentTo(Enumerable.Range(1, count).Select(x => (long)x));
     }
 
     [Test]
-    [RequiresPostgres]
-    public async Task Rerun_on_the_other_instance_gets_the_same_version()
+    [RequiresDatabase]
+    public async Task The_same_run_on_the_other_instance_gets_its_lease_back()
     {
-        var body = Stable("2.0");
-        body["runIdentity"] = "repo-1/run-55";
+        var original = await this.first!.TakeLeaseAsync("nuget", "Acme.Rerun", await this.TokenAsync(this.first, "55"));
+        var again = await this.second!.TakeLeaseAsync("nuget", "Acme.Rerun", await this.TokenAsync(this.second, "55"));
 
-        var original = await this.first!.NextAsync("nuget", "Rerun.Package", body);
-        var rerun = await this.second!.NextAsync("nuget", "Rerun.Package", (JsonObject)body.DeepClone());
-
-        original.Body.GetProperty("version").GetString().Should().Be("2.0.0");
-        rerun.Body.GetProperty("version").GetString().Should().Be("2.0.0");
-        rerun.Body.GetProperty("reused").GetBoolean().Should().BeTrue();
+        original.Status.Should().Be(200, original.Body.ToString());
+        again.Body.GetProperty("id").GetString().Should().Be(original.Body.GetProperty("id").GetString());
+        again.Body.GetProperty("state").GetString().Should().Be("held");
     }
 
     [Test]
-    [RequiresPostgres]
-    public async Task Response_matches_the_API_sketch()
-    {
-        var body = Stable("1.2");
-        body["metadata"] = "a1b2c3";
-
-        var (status, result) = await this.first!.NextAsync("nuget", "Sketch.Package", body);
-
-        status.Should().Be(200);
-        result.GetProperty("version").GetString().Should().Be("1.2.0");
-        result.GetProperty("fullVersion").GetString().Should().Be("1.2.0+a1b2c3");
-        result.GetProperty("scheme").GetString().Should().Be("three-part");
-        result.GetProperty("line").GetString().Should().Be("1.2");
-        result.GetProperty("currentLine").GetString().Should().Be("1.2");
-        result.GetProperty("allocated").GetBoolean().Should().BeTrue();
-        result.GetProperty("reused").GetBoolean().Should().BeFalse();
-        result.GetProperty("lineMoved").GetBoolean().Should().BeTrue();
-    }
-
-    [Test]
-    [RequiresPostgres]
+    [RequiresDatabase]
     public async Task Errors_are_problem_details_with_a_code()
     {
-        var missingBase = await this.first!.NextAsync("nuget", "Error.Package", Stable(null));
-        var unknownEcosystem = await this.first.NextAsync("cobol", "Error.Package", Stable("1.0"));
-        var invalidVersion = await this.first.NextAsync("nuget", "Error.Package", Prerelease("1.0", "{Stage}-{Postfix}", "feature/x"));
-        var badScheme = await this.first.NextAsync("nuget", "Error.Package", new JsonObject { ["scheme"] = "AutomaticLatestPatch", ["isStable"] = true });
+        var admin = await this.first!.AdminTokenAsync();
+        var token = await this.TokenAsync(this.first, "56");
 
-        missingBase.Status.Should().Be(400);
-        missingBase.Body.GetProperty("code").GetString().Should().Be("BaseRequired");
+        var unknownEcosystem = await this.first.SendAsync(HttpMethod.Get, $"/v1/packages/cobol/Acme.Tool/leases/{Guid.NewGuid()}", token: admin);
+        var invalidName = await this.first.SendAsync(HttpMethod.Get, $"/v1/packages/nuget/not%20a%20name/leases/{Guid.NewGuid()}", token: admin);
+        var badCommit = await this.first.TakeLeaseAsync("nuget", "Acme.Error", token, "abc123");
+
         unknownEcosystem.Status.Should().Be(404);
-        invalidVersion.Status.Should().Be(422);
-        invalidVersion.Body.GetProperty("code").GetString().Should().Be("InvalidVersion");
-        badScheme.Status.Should().Be(400);
-        badScheme.Body.GetProperty("code").GetString().Should().Be("InvalidRequest");
+        unknownEcosystem.Body.GetProperty("code").GetString().Should().Be("UnknownEcosystem");
+        invalidName.Status.Should().Be(400);
+        invalidName.Body.GetProperty("code").GetString().Should().Be("InvalidPackageName");
+        badCommit.Status.Should().Be(400);
+        badCommit.Body.GetProperty("code").GetString().Should().Be("InvalidRequest");
+        badCommit.Body.GetProperty("detail").GetString().Should().Contain("abc123");
     }
 
     [Test]
-    [RequiresPostgres]
+    [RequiresDatabase]
     public async Task Readiness_checks_the_database()
     {
         using var response = await this.first!.Client.GetAsync(new Uri("/health/ready", UriKind.Relative));
@@ -149,32 +150,13 @@ public sealed class TwoInstanceTests
         ((int)response.StatusCode).Should().Be(200);
     }
 
-    [Test]
-    [RequiresPostgres]
-    public async Task Anonymous_requests_are_refused_unless_allowed()
+    private ServerInstance Instance(int index) => index % 2 == 0 ? this.first! : this.second!;
+
+    /// <summary>Gets the access token of a CI run, exchanged on an instance: each has its own URL, so its own audience.</summary>
+    private async Task<string> TokenAsync(ServerInstance server, string runId)
     {
-        await using var locked = await ServerInstance.StartAsync(this.database!.ConnectionString);
-
-        var (status, _) = await locked.NextAsync("nuget", "Locked.Package", Stable("1.0"));
-
-        status.Should().Be(401);
+        var (status, body) = await server.ExchangeAsync(this.issuer!.GitHubToken(server.Audience, runId: runId));
+        status.Should().Be(200, body.ToString());
+        return body.GetProperty("access_token").GetString()!;
     }
-
-    private static JsonObject Stable(string? baseVersion) => new()
-    {
-        ["scheme"] = "three-part",
-        ["base"] = baseVersion,
-        ["stage"] = "production",
-        ["isStable"] = true,
-    };
-
-    private static JsonObject Prerelease(string baseVersion, string format, string postfix) => new()
-    {
-        ["scheme"] = "three-part",
-        ["base"] = baseVersion,
-        ["stage"] = "dev",
-        ["isStable"] = false,
-        ["prereleaseFormat"] = format,
-        ["postfix"] = postfix,
-    };
 }

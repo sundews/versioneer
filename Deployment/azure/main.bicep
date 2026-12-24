@@ -20,7 +20,7 @@ param image string = 'ghcr.io/sundews/versioneer:latest'
 @description('The public URL, when a custom domain is used. Empty: the container app\'s own URL.')
 param publicUrl string = ''
 
-@description('The ECDSA P-256 private key that signs access tokens (PEM, from vnr deploy-key generate).')
+@description('The ECDSA P-256 private key that signs access tokens (PEM, from vnr key generate).')
 @secure()
 param signingKey string
 
@@ -278,8 +278,8 @@ resource app 'Microsoft.App/containerApps@2024-03-01' = {
                 path: '/health/live'
                 port: 8080
               }
-              periodSeconds: 2
-              failureThreshold: 30
+              periodSeconds: 6
+              failureThreshold: 10 // Azure's maximum
             }
             {
               type: 'Liveness'

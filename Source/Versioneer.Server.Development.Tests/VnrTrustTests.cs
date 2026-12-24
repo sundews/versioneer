@@ -24,7 +24,8 @@ using Versioneer.Development.Testing;
 
 /// <summary>
 /// Trusted publishing with <c>vnr</c> (plan §7.1): <c>vnr trust apply</c> with GitHub ID lookup, and CI jobs that get
-/// their OIDC token from GitHub Actions' request endpoint or <c>VERSIONEER_ID_TOKEN</c>.
+/// their OIDC token from GitHub Actions' request endpoint or <c>VERSIONEER_ID_TOKEN</c> to take the package's lease with
+/// <c>vnr prepare</c>, the call the server authorizes since <c>vnr conclude</c> numbers from git (ADR 0024).
 /// </summary>
 public sealed class VnrTrustTests
 {
@@ -40,7 +41,25 @@ public sealed class VnrTrustTests
               repository: acme/Acme.Tool
               workflow: .github/workflows/ci.yml
               ref: refs/heads/main
-            allow: [stable, prerelease, bump]
+            allow: [stable, prerelease]
+        """;
+
+    private const string BranchesTrustFile = """
+        account: acme
+        package: nuget/Acme*
+        policies:
+          - name: release
+            issuer: github
+            match:
+              repository: acme/Acme.Tool
+              ref: refs/heads/main
+            allow: [stable]
+          - name: branches
+            issuer: github
+            match:
+              repository: acme/Acme.Tool
+              ref: "refs/heads/*"
+            allow: [prerelease]
         """;
 
     private readonly Dictionary<string, string> gitHubResponses = [];
@@ -49,6 +68,7 @@ public sealed class VnrTrustTests
     private ServerInstance? server;
     private string? gitHubAuthorization;
     private string? directory;
+    private ScratchGit? git;
 
     private ServerInstance Server => this.server!;
 
@@ -62,7 +82,7 @@ public sealed class VnrTrustTests
     public async Task InitializeAsync()
     {
         this.directory = System.IO.Directory.CreateTempSubdirectory("vnr-trust-").FullName;
-        if (TestDatabase.AdminConnectionString == null)
+        if (!TestDatabase.IsConfigured())
         {
             return;
         }
@@ -105,16 +125,15 @@ public sealed class VnrTrustTests
             this.database = null;
         }
 
-        if (this.directory != null)
-        {
-            System.IO.Directory.Delete(this.directory, true);
-            this.directory = null;
-        }
+        DeleteDirectory(this.directory);
+        this.directory = null;
+        DeleteDirectory(this.git == null ? null : Path.GetDirectoryName(this.git.Remote));
+        this.git = null;
     }
 
     [Test]
-    [RequiresPostgres]
-    public async Task A_GitHub_job_gets_versions_through_a_trust_policy_without_secrets()
+    [RequiresDatabase]
+    public async Task A_GitHub_job_takes_the_lease_through_a_trust_policy_without_secrets()
     {
         this.gitHubResponses["/api/repos/acme/Acme.Tool"] = """{"id":501,"name":"Acme.Tool","owner":{"login":"acme","id":77}}""";
         var apply = await this.VnrAsync(this.Admin(new() { ["GITHUB_API_URL"] = "https://github.test/api", ["GITHUB_TOKEN"] = "gh-token" }), "trust", "apply", "-f", "trust.yml");
@@ -122,25 +141,58 @@ public sealed class VnrTrustTests
         this.Issuer.RequestClaims = FakeOidcIssuer.GitHubClaims(runId: "1001");
         var job = this.GitHubJob("1001");
 
-        var first = await this.VnrAsync(job, "next", "-p", "nuget/Acme.Tool", "--stage", "production", "--base", "1.0");
-        var rerun = await this.VnrAsync(job, "next", "-p", "nuget/Acme.Tool", "--stage", "production");
+        var git = await this.GitAsync();
+        await git.CommitAsync("first");
+
+        var first = await this.ReleaseAsync(job, "--base", "1.0");
+        var rerun = await this.ReleaseAsync(job);
         this.Issuer.RequestClaims = FakeOidcIssuer.GitHubClaims(runId: "1002");
-        var bump = await this.VnrAsync(this.GitHubJob("1002"), "next", "-p", "nuget/Acme.Tool", "--stage", "production", "--bump", "major");
+        await git.CommitAsync("second");
+
+        // The policy doesn't allow bump: vnr conclude applies the bump itself, and the grant authorizes nothing (ADR 0024).
+        var bump = await this.ReleaseAsync(this.GitHubJob("1002"), "--bump", "major");
         var token = await this.VnrAsync(this.GitHubJob("1002"), "token");
 
         apply.Code.Should().Be(0, apply.Error);
-        apply.Out.Trim().Should().Be("nuget/Acme*  release  github  acme/Acme.Tool  ref refs/heads/main  workflow .github/workflows/ci.yml  allow stable,prerelease,bump  pinned acme=77 acme/acme.tool=501");
+        apply.Out.Trim().Should().Be("nuget/Acme*  release  github  acme/Acme.Tool  ref refs/heads/main  workflow .github/workflows/ci.yml  allow stable,prerelease  pinned acme=77 acme/acme.tool=501");
         this.gitHubAuthorization.Should().Be("Bearer gh-token");
         list.Out.Should().Be(apply.Out);
-        first.Out.Trim().Should().Be("1.0.0", first.Error);
-        rerun.Out.Trim().Should().Be("1.0.0", rerun.Error);
-        rerun.Error.Should().Contain("reused by this run");
-        bump.Out.Trim().Should().Be("2.0.0", bump.Error);
+        first.Version.Should().Be("1.0.0", first.Error);
+        rerun.Version.Should().Be("1.0.0", rerun.Error);
+        rerun.Error.Should().Contain("Re-run of github.test/acme/Acme.Tool/1001: 1.0.0").And.Contain("reused by this run");
+        bump.Version.Should().Be("2.0.0", bump.Error);
+        (await git.GitAsync(git.Remote, "for-each-ref", "--format=%(refname)", "refs/versioneer/pending/")).Should().Be("refs/versioneer/pending/v.1.0.0\nrefs/versioneer/pending/v.2.0.0");
         token.Out.Trim().Split('.').Should().HaveCount(3);
     }
 
     [Test]
-    [RequiresPostgres]
+    [RequiresDatabase]
+    public async Task A_branch_whose_policy_grants_only_prereleases_takes_no_lease_but_numbers_prereleases()
+    {
+        File.WriteAllText(Path.Combine(this.Directory, "branches.yml"), BranchesTrustFile);
+        var apply = await this.VnrAsync(this.Admin([]), "trust", "apply", "-f", "branches.yml", "--no-resolve");
+        var git = await this.GitAsync();
+        await git.CommitAsync("first");
+        this.Issuer.RequestClaims = FakeOidcIssuer.GitHubClaims(gitRef: "refs/heads/feature/x", runId: "3001");
+        var job = new Dictionary<string, string?>(this.GitHubJob("3001")) { ["GITHUB_REF"] = "refs/heads/feature/x" };
+
+        var stable = await this.VnrAsync(job, "prepare", "-p", "nuget/Acme.Tool", "--stage", "production", "-o", "{Lease}");
+        var prerelease = await this.VnrAsync(job, "conclude", "-p", "nuget/Acme.Tool", "--stage", "dev", "--prerelease-format", "u{DateTime}-{Stage}", "--lease", "none", "--base", "1.0");
+        this.Issuer.RequestClaims = FakeOidcIssuer.GitHubClaims(runId: "3002");
+        var main = await this.ReleaseAsync(this.GitHubJob("3002"), "--base", "1.0");
+
+        apply.Code.Should().Be(0, apply.Error);
+        stable.Code.Should().Be(1);
+        stable.Out.Should().BeEmpty();
+        stable.Error.Should().Contain("(403)").And.Contain("doesn't allow stable versions of nuget/Acme.Tool");
+        prerelease.Code.Should().Be(0, prerelease.Error);
+        prerelease.Out.Trim().Should().MatchRegex(@"^1\.0\.0-u\d{8}-\d{6}-dev$");
+        main.Version.Should().Be("1.0.0", "the refused prepare left no lease behind: " + main.Error);
+        (await git.GitAsync(git.Remote, "for-each-ref", "--format=%(refname)", "refs/versioneer/pending/")).Should().Be("refs/versioneer/pending/v.1.0.0");
+    }
+
+    [Test]
+    [RequiresDatabase]
     public async Task Accounts_are_created_and_listed_with_the_admin_key()
     {
         var user = await this.VnrAsync(this.Admin([]), "account", "create", "kim", "--kind", "user");
@@ -157,30 +209,51 @@ public sealed class VnrTrustTests
     }
 
     [Test]
-    [RequiresPostgres]
+    [RequiresDatabase]
     public async Task Refused_or_missing_OIDC_tokens_are_explained()
     {
         (await this.VnrAsync(this.Admin([]), "trust", "apply", "-f", "trust.yml", "--no-resolve")).Code.Should().Be(0);
         var otherRepository = this.Issuer.GitHubToken(this.Server.Audience, repository: "acme/Other");
         var variable = new Dictionary<string, string?> { ["VERSIONEER_SERVER"] = this.Url, [IdTokenVariable] = otherRepository };
 
-        var read = await this.VnrAsync(variable, "latest", "-p", "nuget/Acme.Tool");
-        var write = await this.VnrAsync(new(variable) { [IdTokenVariable] = this.Issuer.GitHubToken(this.Server.Audience, repository: "acme/Other") }, "next", "-p", "nuget/Acme.Tool", "--stage", "production", "--base", "1.0");
-        var noPermission = await this.VnrAsync(new() { ["VERSIONEER_SERVER"] = this.Url, ["GITHUB_ACTIONS"] = "true", ["GITHUB_REF"] = "refs/heads/main", ["GITHUB_RUN_ID"] = "1" }, "next", "-p", "nuget/Acme.Tool", "--stage", "production", "--base", "1.0");
-        var badRequestToken = await this.VnrAsync(new(this.GitHubJob("1")) { ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"] = "wrong" }, "next", "-p", "nuget/Acme.Tool", "--stage", "production", "--base", "1.0");
+        var read = await this.VnrAsync(variable, "trust", "list", "--account", "acme");
+        var git = await this.GitAsync();
+        await git.CommitAsync("first");
+        string[] prepare = ["prepare", "-p", "nuget/Acme.Tool", "--stage", "production"];
+        var write = await this.VnrAsync(new(variable) { [IdTokenVariable] = this.Issuer.GitHubToken(this.Server.Audience, repository: "acme/Other") }, prepare);
+        var noPermission = await this.VnrAsync(new() { ["VERSIONEER_SERVER"] = this.Url, ["GITHUB_ACTIONS"] = "true", ["GITHUB_REF"] = "refs/heads/main", ["GITHUB_RUN_ID"] = "1" }, prepare);
+        var badRequestToken = await this.VnrAsync(new(this.GitHubJob("1")) { ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"] = "wrong" }, prepare);
+        this.Issuer.RequestClaims = FakeOidcIssuer.GitHubClaims(runId: "2");
+        var otherPackage = await this.VnrAsync(this.GitHubJob("2"), "prepare", "-p", "nuget/Other.Tool", "--stage", "production");
         var noIds = await this.VnrAsync(this.Admin([]), "trust", "apply", "-f", "trust.yml");
 
-        // A read goes on without a token: the anonymous request reaches the server, which doesn't know the package yet.
         read.Code.Should().Be(1);
-        read.Error.Should().Contain("vnr: warning: The server refused the VERSIONEER_ID_TOKEN OIDC token: No trust policy matches github repository acme/Other").And.Contain("Continuing without a token.");
-        read.Error.Should().Contain("PackageNotFound (404)");
+        read.Error.Should().StartWith("vnr: invalid_grant (400): The server refused the VERSIONEER_ID_TOKEN OIDC token: No trust policy matches github repository acme/Other", "a read doesn't go on without a token, which would hide why it was refused");
         write.Code.Should().Be(1);
         write.Error.Should().Contain("invalid_grant (400): The server refused the VERSIONEER_ID_TOKEN OIDC token: No trust policy matches github repository acme/Other");
         noPermission.Code.Should().Be(1);
         noPermission.Error.Should().Contain("(401)").And.Contain("give the job 'permissions: id-token: write'");
         badRequestToken.Error.Should().Contain("No OIDC token from GitHub Actions: GitHub Actions refused an OIDC token (401)");
+        otherPackage.Code.Should().Be(1);
+        otherPackage.Error.Should().Contain("(403)").And.Contain("doesn't allow stable versions of nuget/Other.Tool");
         noIds.Code.Should().Be(0, noIds.Error);
         noIds.Error.Should().Contain("isn't GitHub.com; set GITHUB_API_URL");
+    }
+
+    private static void DeleteDirectory(string? path)
+    {
+        if (path == null)
+        {
+            return;
+        }
+
+        // git makes its object files read-only.
+        foreach (var file in System.IO.Directory.EnumerateFiles(path, "*", SearchOption.AllDirectories))
+        {
+            File.SetAttributes(file, FileAttributes.Normal);
+        }
+
+        System.IO.Directory.Delete(path, true);
     }
 
     private Dictionary<string, string?> Admin(Dictionary<string, string?> extra) =>
@@ -192,9 +265,24 @@ public sealed class VnrTrustTests
         ["GITHUB_ACTIONS"] = "true",
         ["GITHUB_REF"] = "refs/heads/main",
         ["GITHUB_RUN_ID"] = runId,
+        ["GITHUB_SERVER_URL"] = "https://github.test",
+        ["GITHUB_REPOSITORY"] = "acme/Acme.Tool",
         ["ACTIONS_ID_TOKEN_REQUEST_URL"] = $"{this.Issuer.Url}/token?api-version=2.0",
         ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"] = FakeOidcIssuer.RequestToken,
     };
+
+    private async Task<ScratchGit> GitAsync() =>
+        this.git ??= await ScratchGit.CreateAsync(this.Directory, System.IO.Directory.CreateTempSubdirectory("vnr-trust-remote-").FullName);
+
+    /// <summary>Runs the release pipeline's prepare and conclude steps of a stable build as the job.</summary>
+    private async Task<(string? Version, string Error)> ReleaseAsync(Dictionary<string, string?> job, params string[] conclude)
+    {
+        var prepared = await this.VnrAsync(job, "prepare", "-p", "nuget/Acme.Tool", "--stage", "production", "-o", "{Lease}");
+        prepared.Code.Should().Be(0, prepared.Error);
+        var concluded = await this.VnrAsync(job, ["conclude", "-p", "nuget/Acme.Tool", "--stage", "production", "--lease", prepared.Out.Trim(), .. conclude]);
+        concluded.Code.Should().Be(0, concluded.Error);
+        return (concluded.Out.Trim(), prepared.Error + concluded.Error);
+    }
 
     private async Task<(int Code, string Out, string Error)> VnrAsync(Dictionary<string, string?> environment, params string[] args)
     {
@@ -209,6 +297,8 @@ public sealed class VnrTrustTests
             WorkingDirectory = this.Directory,
             Handler = gitHub,
             Delay = (_, _) => Task.CompletedTask,
+            StartKeeper = _ => { },
+            ReleaseStores = this.git?.ReleaseStores(name => environment.GetValueOrDefault(name)),
         };
         var code = await Program.RunAsync(args, context, CancellationToken.None);
         return (code, output.ToString(), error.ToString());

@@ -1,6 +1,12 @@
 # 0018. Feed credentials, as built in Phase 5
 
-Status: Accepted, 2026-12-12. Plan §4, §4.1, §7.4. Extends ADR 0016 and ADR 0017.
+Status: Superseded by ADR 0025, 2026-12-20 (accepted 2026-12-12). Plan §4, §4.1, §7.4. Extended ADR 0016 and ADR 0017.
+
+Note (2026-12-20): `vnr import` is removed by ADR 0024 (decision 13), and with it `vnr`'s own feed credential
+(`VERSIONEER_FEED_TOKEN`, or `VERSIONEER_FEED_USERNAME` with `VERSIONEER_FEED_PASSWORD`). The server's stored
+credentials and `vnr feed-credentials` stay; whether they go when the server shrinks is open (plan §16).
+Note (2026-12-20): superseded by ADR 0025, the server shrink: the stored credentials, their endpoints, the setting
+`Versioneer:Feeds:CredentialKey` and `vnr feed-credentials` are removed.
 
 ## Context
 

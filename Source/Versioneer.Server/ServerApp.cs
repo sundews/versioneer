@@ -8,6 +8,7 @@
 namespace Versioneer.Server;
 
 using System;
+using System.Data.Common;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
@@ -17,31 +18,30 @@ using System.Threading;
 using System.Threading.RateLimiting;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
-using Npgsql;
-using Versioneer.Domain.Allocation;
 using Versioneer.Domain.Ecosystems;
 using Versioneer.Domain.Leases;
 using Versioneer.Domain.Names;
 using Versioneer.Infrastructure;
 using Versioneer.Infrastructure.Accounts;
-using Versioneer.Infrastructure.Feeds;
-using Versioneer.Infrastructure.Packages;
 using Versioneer.Server.Api;
 using Versioneer.Server.Auth;
 using Versioneer.Server.Auth.Oidc;
-using Versioneer.Server.Feeds;
 
 /// <summary>Builds and initializes the server. Separate from <see cref="Program"/> so tests can start several instances.</summary>
 public static partial class ServerApp
 {
-    /// <summary>The configuration key of the PostgreSQL connection string.</summary>
+    /// <summary>The configuration key of the database's connection string.</summary>
     public const string ConnectionStringName = "Versioneer";
+
+    /// <summary>The configuration key of the database's provider: <c>postgres</c> (the default) or <c>sqlserver</c>.</summary>
+    public const string ProviderKey = "Versioneer:Database:Provider";
 
     /// <summary>Builds the application.</summary>
     /// <param name="args">The command line arguments, which may override configuration (<c>--Key=Value</c>).</param>
@@ -50,7 +50,13 @@ public static partial class ServerApp
     {
         var builder = WebApplication.CreateSlimBuilder(args);
         var configuration = builder.Configuration;
-        SecretFiles.Add(configuration, Environment.GetEnvironmentVariable(SecretFiles.DirectoryVariable) ?? SecretFiles.DefaultDirectory);
+        SecretFiles.Add(configuration, SecretFiles.FindDirectory(Environment.GetEnvironmentVariable(SecretFiles.DirectoryVariable), AppContext.BaseDirectory));
+        if (OperatingSystem.IsWindows())
+        {
+            // The slim builder leaves IIS out. Both do nothing unless IIS starts the server, inside its own process or beside it.
+            builder.WebHost.UseIIS().UseIISIntegration();
+        }
+
         builder.Services.ConfigureHttpJsonOptions(options => options.SerializerOptions.TypeInfoResolverChain.Insert(0, ServerJsonContext.Default));
         builder.Services.AddProblemDetails();
         builder.Services.AddOpenApi(options => options.AddDocumentTransformer((document, _, _) =>
@@ -64,23 +70,23 @@ public static partial class ServerApp
         if (string.IsNullOrWhiteSpace(connectionString))
         {
             throw new InvalidOperationException(
-                $"Set the PostgreSQL connection string ConnectionStrings:{ConnectionStringName} " +
+                $"Set the database's connection string ConnectionStrings:{ConnectionStringName} " +
                 $"(environment variable ConnectionStrings__{ConnectionStringName}).");
         }
 
+        var provider = Provider(configuration[ProviderKey]);
         var settings = AuthSettings.From(configuration);
         builder.Services.AddSingleton(settings);
         builder.Services.AddSingleton(_ => SigningKeys.Load(settings, builder.Environment.IsDevelopment()));
         builder.Services.AddSingleton(_ => LoadProtectedNames(configuration));
-        builder.Services.AddSingleton(_ => VersioneerDataSource.Create(connectionString));
-        builder.Services.AddSingleton<IVersionStore>(services => new PostgresVersionStore(services.GetRequiredService<NpgsqlDataSource>()));
+        builder.Services.AddSingleton(_ => VersioneerDatabase.Create(provider, connectionString));
+        builder.Services.AddSingleton<ILeaseStore, DatabaseLeaseStore>();
+        builder.Services.AddSingleton<DatabaseStartup>();
         builder.Services.AddSingleton(EcosystemRegistry.Default);
         builder.Services.AddSingleton(new LeaseSettings(
             TimeSpan.FromSeconds(configuration.GetValue("Versioneer:Leases:ExpirySeconds", (int)LeaseSettings.Default.Expiry.TotalSeconds)),
             TimeSpan.FromSeconds(configuration.GetValue("Versioneer:Leases:MaxHoldSeconds", (int)LeaseSettings.Default.MaxHold.TotalSeconds))));
-        builder.Services.AddSingleton<NextVersionService>();
         builder.Services.AddSingleton<LeaseService>();
-        builder.Services.AddSingleton<PackageStore>();
         builder.Services.AddSingleton<AccountStore>();
         builder.Services.AddSingleton<AuditLog>();
         builder.Services.AddSingleton<AccessTokens>();
@@ -88,25 +94,10 @@ public static partial class ServerApp
         builder.Services.AddSingleton(OidcSettings.From(configuration));
         builder.Services.AddSingleton<OidcKeys>();
         builder.Services.AddSingleton<TrustedPublishing>();
-        builder.Services.AddSingleton(FeedSettings.From(configuration));
-        builder.Services.AddSingleton(FeedCredentialKeys.From(configuration));
-        builder.Services.AddSingleton<FeedCredentialStore>();
-        builder.Services.AddSingleton(services => new FeedCredentialCache(
-            services.GetRequiredService<FeedCredentialStore>(),
-            services.GetRequiredService<FeedCredentialKeys>(),
-            services.GetRequiredService<ILogger<FeedCredentialCache>>(),
-            TimeProvider.System));
-        builder.Services.AddSingleton(services => new FeedFetcher(services.GetRequiredService<FeedSettings>(), services.GetRequiredService<FeedCredentialCache>()));
-        builder.Services.AddSingleton(FeedWatcherSettings.From(configuration));
-        builder.Services.AddSingleton<FeedStore>();
-        builder.Services.AddSingleton<JobStore>();
-        builder.Services.AddSingleton<FeedWatcher>();
-        builder.Services.AddSingleton<FeedWorker>();
-        builder.Services.AddHostedService(services => services.GetRequiredService<FeedWorker>());
         AddRateLimits(builder.Services, configuration);
 
         // Forwarded headers are only read from known proxies: addresses, or networks such as a container platform's
-        // ingress (Azure Container Apps, Fly.io). Deploy keys limited to networks rely on the address.
+        // ingress (Azure Container Apps, Fly.io). The rate limit per address relies on the address.
         var knownProxies = Strings(configuration, "Versioneer:ForwardedHeaders:KnownProxies");
         var knownNetworks = Strings(configuration, "Versioneer:ForwardedHeaders:KnownNetworks");
         if (knownNetworks.FirstOrDefault(x => !System.Net.IPNetwork.TryParse(x, out _)) is { } badNetwork)
@@ -139,19 +130,21 @@ public static partial class ServerApp
         app.Use(AuthenticateAsync);
         app.UseRateLimiter();
 
+        var startup = app.Services.GetRequiredService<DatabaseStartup>();
+        app.Use(startup.AnswerAsync);
+
         var info = new ServerInfo(
             "Versioneer",
             typeof(ServerApp).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "unknown");
         app.MapGet("/health/live", () => Results.Ok()).DisableRateLimiting();
-        app.MapGet("/health/ready", async (NpgsqlDataSource dataSource, CancellationToken cancellationToken) =>
+        app.MapGet("/health/ready", async (VersioneerDatabase database, CancellationToken cancellationToken) =>
         {
             try
             {
-                await using var command = dataSource.CreateCommand("select 1");
-                await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
+                await database.PingAsync(cancellationToken).ConfigureAwait(false);
                 return Results.Ok();
             }
-            catch (NpgsqlException)
+            catch (DbException)
             {
                 return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
             }
@@ -159,11 +152,7 @@ public static partial class ServerApp
         app.MapGet("/v1/info", () => info);
         app.MapOpenApi("/openapi/{documentName}.json").DisableRateLimiting();
         app.MapAuthEndpoints();
-        app.MapVersionEndpoints();
         app.MapLeaseEndpoints();
-        app.MapPackageEndpoints();
-        app.MapFeedEndpoints();
-        app.MapFeedCredentialEndpoints();
         app.MapAccountEndpoints();
         app.MapTrustEndpoints();
         return app;
@@ -194,19 +183,23 @@ public static partial class ServerApp
 
         _ = app.Services.GetRequiredService<ClientAssertions>();
         _ = app.Services.GetRequiredService<ProtectedNameList>();
-        _ = app.Services.GetRequiredService<FeedFetcher>();
-        if (app.Configuration.GetValue("Versioneer:Database:MigrateOnStartup", true))
+        if (app.Configuration.GetValue("Versioneer:Database:StartFirst", false))
+        {
+            app.Services.GetRequiredService<DatabaseStartup>().RunAfterStart(app.Lifetime);
+        }
+        else if (app.Configuration.GetValue("Versioneer:Database:MigrateOnStartup", true))
         {
             var timeout = TimeSpan.FromSeconds(app.Configuration.GetValue("Versioneer:Database:StartupTimeoutSeconds", 60));
             var started = Stopwatch.StartNew();
+            var database = app.Services.GetRequiredService<VersioneerDatabase>();
             for (var attempt = 1; ; attempt++)
             {
                 try
                 {
-                    await MigrationRunner.MigrateAsync(app.Services.GetRequiredService<NpgsqlDataSource>(), cancellationToken).ConfigureAwait(false);
+                    await MigrationRunner.MigrateAsync(database, cancellationToken).ConfigureAwait(false);
                     break;
                 }
-                catch (NpgsqlException exception) when (exception.IsTransient && started.Elapsed < timeout)
+                catch (DbException exception) when (database.IsTransient(exception) && started.Elapsed < timeout)
                 {
                     LogWaitingForDatabase(logger, attempt, exception.Message);
                     await Task.Delay(TimeSpan.FromSeconds(2), cancellationToken).ConfigureAwait(false);
@@ -241,8 +234,7 @@ public static partial class ServerApp
 
     private static void AddRateLimits(IServiceCollection services, IConfiguration configuration)
     {
-        // Per instance (plan §12.1): a looping client is slowed down, and the per-line allocation limit (§3.5) holds
-        // across instances on its own.
+        // Per instance (plan §12.1): a looping client is slowed down.
         var perIdentity = configuration.GetValue("Versioneer:RateLimits:PerIdentityPerMinute", 1200);
         var perAddress = configuration.GetValue("Versioneer:RateLimits:PerAddressPerMinute", 300);
         services.AddRateLimiter(options =>
@@ -272,6 +264,13 @@ public static partial class ServerApp
         return ProtectedNamesLoader.Load(files is { Length: > 0 } ? files : [Path.Combine(AppContext.BaseDirectory, "protected-names.yaml")]);
     }
 
+    private static DatabaseProvider Provider(string? value) => value?.Trim().ToLowerInvariant() switch
+    {
+        null or "" or "postgres" => DatabaseProvider.Postgres,
+        "sqlserver" => DatabaseProvider.SqlServer,
+        _ => throw new InvalidOperationException($"{ProviderKey}: '{value}' isn't a provider. Use postgres or sqlserver."),
+    };
+
     private static string[] Strings(ConfigurationManager configuration, string key) =>
         [.. configuration.GetSection(key).GetChildren().Select(x => x.Value).OfType<string>().Where(x => x.Length > 0)];
 
@@ -281,6 +280,6 @@ public static partial class ServerApp
     [LoggerMessage(Level = LogLevel.Warning, Message = "The database can't be reached yet (attempt {Attempt}): {Reason} Retrying.")]
     private static partial void LogWaitingForDatabase(ILogger logger, int attempt, string reason);
 
-    [LoggerMessage(Level = LogLevel.Warning, Message = "Versioneer:Api:AllowAnonymous is on: every request without a token has full access. Development only.")]
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Versioneer:Api:AllowAnonymous is on: every request without a token has the admin's access. Development only.")]
     private static partial void LogAnonymous(ILogger logger);
 }

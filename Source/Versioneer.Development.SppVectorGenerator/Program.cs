@@ -20,7 +20,7 @@ using Sundew.Packaging.Versioning;
 
 /// <summary>
 /// Runs SPP's <see cref="PackageVersioner"/> over a matrix of inputs and writes the results as test vectors.
-/// The "known versions" of a case play the role of the feed in SPP, and of allocated + observed versions in Versioneer.
+/// The "known versions" of a case play the role of the feed in SPP, and of the release tags and pending markers in Versioneer.
 /// </summary>
 public static class Program
 {
@@ -50,7 +50,7 @@ public static class Program
         {
             writer.WriteStartObject();
             writer.WriteNumber("formatVersion", 1);
-            writer.WriteString("description", "Generated from Sundew.Packaging's PackageVersioner by Versioneer.Development.SppVectorGenerator. Do not edit by hand. knownVersions are the versions SPP would find on the feed; in Versioneer they are the allocated and observed versions of the package.");
+            writer.WriteString("description", "Generated from Sundew.Packaging's PackageVersioner by Versioneer.Development.SppVectorGenerator. Do not edit by hand. knownVersions are the versions SPP would find on the feed; in Versioneer they are the release tags and pending markers of the package.");
             writer.WriteString("source", $"sundews/Sundew.Packaging@{sourceCommit}");
             writer.WriteString("buildDateTime", BuildDateTime.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture));
             writer.WriteStartArray("cases");

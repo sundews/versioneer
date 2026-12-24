@@ -5,6 +5,14 @@ pipeline and the consequences about the watermark) is superseded by ADR 0022, wh
 allocates under a package lease. Plan §3.3, §9, §10.2, §14. Extends ADR 0002 and ADR 0013; adds a claim to the access
 tokens of ADR 0014 and commits to the git import of ADR 0016. Cases: `Spec/bump-vectors.json` (`release-base/*`);
 `vnr`'s in `ReleaseBaseTests` (client, scratch git repositories) and `VnrTests` (end to end, against a real server).
+Note (2026-12-20): `vnr next` and `vnr record` are removed by ADR 0024 (decision 13); `vnr prepare` and
+`vnr conclude` replace them, so decisions 7 and 9 describe what they sent. The server's endpoints are unchanged.
+`vnr import` is removed too (ADR 0024, decision 13): the git import of decision 3 and the consequence about importing
+the tags again describe it as it was; `vnr` reads the release tags themselves, and `versions:import` still takes
+commits until the server shrinks.
+Note (2026-12-20): partly superseded by ADR 0025. The server stores no versions and so no commit per version, and the
+list of releases is gone; a version's commit is the one its marker and release tag point to (ADR 0024). The lease still
+takes the build's commit, and the check against the OIDC token's `sha` (decision 2, as ADR 0022 changed it) stays.
 
 ## Context
 

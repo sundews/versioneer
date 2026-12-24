@@ -2,6 +2,11 @@
 
 Status: Accepted, 2026-12-14. Plan §3.2, §9. Extends ADR 0010 and ADR 0019.
 
+Note (2026-12-20): `vnr next` and `vnr record` are removed by ADR 0024 (decision 13). A forced version goes to
+`--force-version` of `vnr prepare` and `vnr conclude`, which reserves it under the lease on a stable stage, and a
+prerelease stage still ignores it. As here, the bump (`--bump`, `--bump-input`, `--analysis`), `--base`, the metadata
+format and `--parameter` are ignored and logged, and the outputs and the marker carry the bump `none`.
+
 ## Context
 
 spt workflows force a version with the secret `SPP_FORCE_VERSION_IF_SET`, passed to the version step on every run and

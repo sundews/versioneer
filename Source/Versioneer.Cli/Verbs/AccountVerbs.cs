@@ -48,7 +48,7 @@ internal sealed class CreateAccountVerb : IVerb
     public string? ShortName => null;
 
     /// <inheritdoc/>
-    public string HelpText => "Creates an account: names, claims, deploy keys and trust policies belong to one (admin)";
+    public string HelpText => "Creates an account: names, claims and trust policies belong to one (admin)";
 
     /// <summary>Gets the server options.</summary>
     public ServerOptions Server => this.server.Options;

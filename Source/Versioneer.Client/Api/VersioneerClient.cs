@@ -9,6 +9,7 @@ namespace Versioneer.Client.Api;
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.Net;
 using System.Net.Http;
@@ -22,43 +23,40 @@ using System.Threading.Tasks;
 using Versioneer.Client.Auth;
 
 /// <summary>
-/// Calls the v1 API (plan §9). With a deploy key or the CI job's OIDC token it first gets an access token from
-/// <c>/v1/auth/token</c>. In CI it
-/// retries requests that are safe to repeat (plan §11): reads, prereleases, and stable requests that carry the run ID,
-/// which the server answers with the same version again (plan §3.4).
+/// Calls the v1 API (plan §9). With the admin key or the CI job's OIDC token it first gets an access token from
+/// <c>/v1/auth/token</c>. In CI it retries requests that are safe to repeat (plan §11): reads, renewing and releasing a
+/// lease, and taking one with the run's ID, which the server answers with the same lease again.
 /// </summary>
 internal sealed class VersioneerClient
 {
     private const int Attempts = 4;
+
+    // For a lease the build depends on: with the pauses, 35 seconds when the server refuses at once and at most 105, less
+    // than the 120 a lease lives without a renewal.
+    private const int LeaseAttempts = 7;
+    private static readonly TimeSpan MaxPause = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan MaxRetryAfter = TimeSpan.FromSeconds(30);
     private readonly HttpClient http;
     private readonly Credentials credentials;
     private readonly string? runId;
-    private readonly string? gitRef;
     private readonly bool retry;
     private readonly Func<TimeSpan, CancellationToken, Task> delay;
-    private readonly Action<string> log;
     private readonly string workingDirectory;
     private string? accessToken;
-    private bool exchangeRefused;
 
     /// <summary>Initializes a new instance of the <see cref="VersioneerClient"/> class.</summary>
     /// <param name="http">The HTTP client; its base address is the server.</param>
     /// <param name="credentials">The credentials.</param>
-    /// <param name="runId">The CI run's ID, sent in the deploy-key assertion.</param>
-    /// <param name="gitRef">The git ref, sent in the deploy-key assertion.</param>
+    /// <param name="runId">The CI run's ID, or <c>null</c>: with it, taking a lease is safe to repeat.</param>
     /// <param name="retry">Whether to retry (in CI).</param>
     /// <param name="delay">Waits between retries; replaced in tests.</param>
-    /// <param name="log">Writes a warning.</param>
     /// <param name="workingDirectory">The folder to run CI agents in, for their OIDC tokens.</param>
     public VersioneerClient(
         HttpClient http,
         Credentials credentials,
         string? runId,
-        string? gitRef,
         bool retry,
         Func<TimeSpan, CancellationToken, Task>? delay = null,
-        Action<string>? log = null,
         string? workingDirectory = null)
     {
         ArgumentNullException.ThrowIfNull(http);
@@ -70,10 +68,8 @@ internal sealed class VersioneerClient
         this.http = http;
         this.credentials = credentials;
         this.runId = runId;
-        this.gitRef = gitRef;
         this.retry = retry;
         this.delay = delay ?? Task.Delay;
-        this.log = log ?? (_ => { });
         this.workingDirectory = workingDirectory ?? Environment.CurrentDirectory;
     }
 
@@ -105,25 +101,55 @@ internal sealed class VersioneerClient
         return (package[..slash], package[(slash + 1)..]);
     }
 
-    /// <summary>Gets the next version (<c>versions:next</c>).</summary>
-    /// <param name="package">The package.</param>
-    /// <param name="body">The request.</param>
+    /// <summary>
+    /// Waits until the server and its database answer. Both may sleep while nobody uses them, and then take a minute or
+    /// more to start, longer than the retries of a request last.
+    /// </summary>
+    /// <param name="patience">How long to wait.</param>
+    /// <param name="log">Says that it waits, once.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
-    /// <returns>The version.</returns>
-    public Task<NextVersionResponse> NextAsync(string package, NextVersionBody body, CancellationToken cancellationToken)
+    /// <returns>A task.</returns>
+    /// <exception cref="VersioneerApiException">The server didn't answer in time.</exception>
+    public async Task WaitUntilAwakeAsync(TimeSpan patience, Action<string> log, CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(body);
-        var repeatable = !body.IsStable || this.runId != null || body.RunIdentity != null;
-        return this.SendAsync(HttpMethod.Post, $"{PackagePath(package)}/versions:next", Content(body, ClientJsonContext.Default.NextVersionBody), ClientJsonContext.Default.NextVersionResponse, repeatable, cancellationToken)!;
-    }
+        ArgumentNullException.ThrowIfNull(log);
+        var waited = TimeSpan.Zero;
+        for (var attempt = 1; ; attempt++)
+        {
+            var started = Stopwatch.GetTimestamp();
+            string problem;
+            Exception? cause = null;
+            try
+            {
+                using var response = await this.http.GetAsync(new Uri("health/ready", UriKind.Relative), cancellationToken).ConfigureAwait(false);
+                if ((int)response.StatusCode < 500)
+                {
+                    return;
+                }
 
-    /// <summary>Records a version the client chose (<c>versions:record</c>).</summary>
-    /// <param name="package">The package.</param>
-    /// <param name="body">The request.</param>
-    /// <param name="cancellationToken">The cancellation token.</param>
-    /// <returns>The recorded version.</returns>
-    public Task<NextVersionResponse> RecordAsync(string package, RecordVersionBody body, CancellationToken cancellationToken) =>
-        this.SendAsync(HttpMethod.Post, $"{PackagePath(package)}/versions:record", Content(body, ClientJsonContext.Default.RecordVersionBody), ClientJsonContext.Default.NextVersionResponse, false, cancellationToken)!;
+                problem = $"{(int)response.StatusCode} {response.ReasonPhrase}";
+            }
+            catch (Exception exception) when (IsUnreachable(exception, cancellationToken))
+            {
+                problem = Describe(exception);
+                cause = exception;
+            }
+
+            var pause = Pause(attempt);
+            waited += Stopwatch.GetElapsedTime(started) + pause;
+            if (waited > patience)
+            {
+                throw new VersioneerApiException(0, "Unreachable", $"{this.Server} didn't answer within {patience.TotalMinutes:0.#} minutes: {problem}", cause);
+            }
+
+            if (attempt == 1)
+            {
+                log($"{this.Server} doesn't answer yet ({problem}). It may be starting: waiting for up to {patience.TotalMinutes:0.#} minutes.");
+            }
+
+            await this.delay(pause, cancellationToken).ConfigureAwait(false);
+        }
+    }
 
     /// <summary>Takes the package's lease (ADR 0022): joins its waiting line.</summary>
     /// <param name="package">The package.</param>
@@ -139,24 +165,16 @@ internal sealed class VersioneerClient
     /// <param name="cancellationToken">The cancellation token.</param>
     /// <returns>The lease.</returns>
     public Task<LeaseResponse> PollLeaseAsync(string package, Guid id, CancellationToken cancellationToken) =>
-        this.SendAsync(HttpMethod.Get, LeasePath(package, id), null, ClientJsonContext.Default.LeaseResponse, true, cancellationToken)!;
-
-    /// <summary>Stores the release base on the held lease.</summary>
-    /// <param name="package">The package.</param>
-    /// <param name="id">The lease's ID.</param>
-    /// <param name="body">The release base.</param>
-    /// <param name="cancellationToken">The cancellation token.</param>
-    /// <returns>The lease.</returns>
-    public Task<LeaseResponse> SetLeaseBaseAsync(string package, Guid id, LeaseBaseBody body, CancellationToken cancellationToken) =>
-        this.SendAsync(HttpMethod.Put, $"{LeasePath(package, id)}/base", Content(body, ClientJsonContext.Default.LeaseBaseBody), ClientJsonContext.Default.LeaseResponse, true, cancellationToken)!;
+        this.SendAsync(HttpMethod.Get, LeasePath(package, id), null, ClientJsonContext.Default.LeaseResponse, true, cancellationToken, LeaseAttempts)!;
 
     /// <summary>Renews a live lease; 410 <c>LeaseEnded</c> once it has ended.</summary>
     /// <param name="package">The package.</param>
     /// <param name="id">The lease's ID.</param>
+    /// <param name="patient">Whether to outlast a restart of the server; the keeper has retries of its own.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
     /// <returns>The lease.</returns>
-    public Task<LeaseResponse> RenewLeaseAsync(string package, Guid id, CancellationToken cancellationToken) =>
-        this.SendAsync(HttpMethod.Post, $"{LeasePath(package, id)}/renew", null, ClientJsonContext.Default.LeaseResponse, true, cancellationToken)!;
+    public Task<LeaseResponse> RenewLeaseAsync(string package, Guid id, bool patient, CancellationToken cancellationToken) =>
+        this.SendAsync(HttpMethod.Post, $"{LeasePath(package, id)}/renew", null, ClientJsonContext.Default.LeaseResponse, true, cancellationToken, patient ? LeaseAttempts : Attempts)!;
 
     /// <summary>Releases a lease; an ended or unknown lease is fine.</summary>
     /// <param name="package">The package.</param>
@@ -165,152 +183,6 @@ internal sealed class VersioneerClient
     /// <returns>A task.</returns>
     public Task ReleaseLeaseAsync(string package, Guid id, CancellationToken cancellationToken) =>
         this.SendAsync<LeaseResponse>(HttpMethod.Delete, LeasePath(package, id), null, null, true, cancellationToken);
-
-    /// <summary>Gets the latest version.</summary>
-    /// <param name="package">The package.</param>
-    /// <param name="line">The line, or <c>null</c> for the whole package.</param>
-    /// <param name="prerelease">Whether prereleases count.</param>
-    /// <param name="seenOnly">Whether only versions seen on a feed count.</param>
-    /// <param name="cancellationToken">The cancellation token.</param>
-    /// <returns>The version, or <c>null</c>.</returns>
-    public async Task<string?> LatestAsync(string package, string? line, bool prerelease, bool seenOnly, CancellationToken cancellationToken)
-    {
-        var query = new List<string> { $"prerelease={(prerelease ? "true" : "false")}" };
-        if (line != null)
-        {
-            query.Add($"line={Uri.EscapeDataString(line)}");
-        }
-
-        if (seenOnly)
-        {
-            query.Add("status=seen");
-        }
-
-        var response = await this.SendAsync(HttpMethod.Get, $"{PackagePath(package)}/versions/latest?{string.Join('&', query)}", null, ClientJsonContext.Default.LatestResponse, true, cancellationToken).ConfigureAwait(false);
-        return response?.Version;
-    }
-
-    /// <summary>Looks up one version.</summary>
-    /// <param name="package">The package.</param>
-    /// <param name="version">The version.</param>
-    /// <param name="cancellationToken">The cancellation token.</param>
-    /// <returns>What the server knows about it.</returns>
-    public Task<VersionLookup> GetVersionAsync(string package, string version, CancellationToken cancellationToken) =>
-        this.SendAsync(HttpMethod.Get, $"{PackagePath(package)}/versions/{Uri.EscapeDataString(version)}", null, ClientJsonContext.Default.VersionLookup, true, cancellationToken)!;
-
-    /// <summary>Lists the newest versions.</summary>
-    /// <param name="package">The package.</param>
-    /// <param name="size">How many.</param>
-    /// <param name="cancellationToken">The cancellation token.</param>
-    /// <returns>The page.</returns>
-    public Task<VersionPage> ListVersionsAsync(string package, int size, CancellationToken cancellationToken) =>
-        this.SendAsync(HttpMethod.Get, $"{PackagePath(package)}/versions?limit={size.ToString(CultureInfo.InvariantCulture)}", null, ClientJsonContext.Default.VersionPage, true, cancellationToken)!;
-
-    /// <summary>
-    /// Lists the package's releases newest version first, with their commits (ADR 0021): allocations and imported or
-    /// observed versions, one entry per version.
-    /// </summary>
-    /// <param name="package">The package.</param>
-    /// <param name="stableOnly">Whether to leave out prereleases.</param>
-    /// <param name="withCommitOnly">Whether to leave out versions without a commit.</param>
-    /// <param name="limit">The most entries, 1 to 1000.</param>
-    /// <param name="cancellationToken">The cancellation token.</param>
-    /// <returns>The page; <see cref="VersionPage.Next"/> is <c>null</c>.</returns>
-    public Task<VersionPage> ListReleasesAsync(string package, bool stableOnly, bool withCommitOnly, int limit, CancellationToken cancellationToken)
-    {
-        var query = $"stable={(stableOnly ? "true" : "false")}&withCommit={(withCommitOnly ? "true" : "false")}&limit={limit.ToString(CultureInfo.InvariantCulture)}";
-        return this.SendAsync(HttpMethod.Get, $"{PackagePath(package)}/versions?{query}", null, ClientJsonContext.Default.VersionPage, true, cancellationToken)!;
-    }
-
-    /// <summary>Gets a package's settings.</summary>
-    /// <param name="package">The package.</param>
-    /// <param name="cancellationToken">The cancellation token.</param>
-    /// <returns>The settings.</returns>
-    public Task<PackageResponse> GetPackageAsync(string package, CancellationToken cancellationToken) =>
-        this.SendAsync(HttpMethod.Get, PackagePath(package), null, ClientJsonContext.Default.PackageResponse, true, cancellationToken)!;
-
-    /// <summary>Imports versions (<c>versions:import</c>). Imports are idempotent, so they are retried.</summary>
-    /// <param name="package">The package.</param>
-    /// <param name="body">The versions.</param>
-    /// <param name="cancellationToken">The cancellation token.</param>
-    /// <param name="repeatable">Whether the request may be retried in CI; not for a server fetch, which reads the whole feed again.</param>
-    /// <returns>The result.</returns>
-    public Task<ImportResult> ImportAsync(string package, ImportBody body, CancellationToken cancellationToken, bool repeatable = true) =>
-        this.SendAsync(HttpMethod.Post, $"{PackagePath(package)}/versions:import", Content(body, ClientJsonContext.Default.ImportBody), ClientJsonContext.Default.ImportResult, repeatable, cancellationToken)!;
-
-    /// <summary>Lists the feeds a package's versions are expected on (<c>GET …/feeds</c>, ADR 0017).</summary>
-    /// <param name="package">The package.</param>
-    /// <param name="cancellationToken">The cancellation token.</param>
-    /// <returns>The feeds, ordered by feed ID.</returns>
-    public Task<IReadOnlyList<ExpectedFeedResponse>> ListFeedsAsync(string package, CancellationToken cancellationToken) =>
-        this.SendAsync(HttpMethod.Get, $"{PackagePath(package)}/feeds", null, ClientJsonContext.Default.IReadOnlyListExpectedFeedResponse, true, cancellationToken)!;
-
-    /// <summary>
-    /// Replaces a package's expected feeds (<c>PUT …/feeds</c>), creating the package if needed. Needs an admin
-    /// token. Setting the same list again changes nothing, so it is retried.
-    /// </summary>
-    /// <param name="package">The package.</param>
-    /// <param name="body">The whole list; an empty list removes them all.</param>
-    /// <param name="cancellationToken">The cancellation token.</param>
-    /// <returns>The feeds now stored, in their canonical form.</returns>
-    public Task<IReadOnlyList<ExpectedFeedResponse>> SetFeedsAsync(string package, ExpectedFeedsBody body, CancellationToken cancellationToken) =>
-        this.SendAsync(HttpMethod.Put, $"{PackagePath(package)}/feeds", Content(body, ClientJsonContext.Default.ExpectedFeedsBody), ClientJsonContext.Default.IReadOnlyListExpectedFeedResponse, true, cancellationToken)!;
-
-    /// <summary>
-    /// Has the server read every expected feed now (<c>POST …/feeds:sync</c>). Needs an admin token. Not retried: the
-    /// server reads every feed again.
-    /// </summary>
-    /// <param name="package">The package.</param>
-    /// <param name="cancellationToken">The cancellation token.</param>
-    /// <returns>What each feed had, and how many allocations are now seen.</returns>
-    public Task<FeedSyncResponse> SyncFeedsAsync(string package, CancellationToken cancellationToken) =>
-        this.SendAsync(HttpMethod.Post, $"{PackagePath(package)}/feeds:sync", null, ClientJsonContext.Default.FeedSyncResponse, false, cancellationToken)!;
-
-    /// <summary>Lists the feed credentials, without their secrets (<c>GET /v1/feed-credentials</c>, ADR 0018). Needs an admin token.</summary>
-    /// <param name="cancellationToken">The cancellation token.</param>
-    /// <returns>The credentials.</returns>
-    public Task<IReadOnlyList<FeedCredentialResponse>> ListFeedCredentialsAsync(CancellationToken cancellationToken) =>
-        this.SendAsync(HttpMethod.Get, "v1/feed-credentials", null, ClientJsonContext.Default.IReadOnlyListFeedCredentialResponse, true, cancellationToken)!;
-
-    /// <summary>
-    /// Adds or replaces the credential for a prefix (<c>PUT /v1/feed-credentials</c>). Needs an admin token. Setting
-    /// the same credential again changes nothing, so it is retried.
-    /// </summary>
-    /// <param name="body">The credential, with its secret.</param>
-    /// <param name="cancellationToken">The cancellation token.</param>
-    /// <returns>The credential as the server lists it, without its secret.</returns>
-    public Task<FeedCredentialResponse> SetFeedCredentialAsync(FeedCredentialBody body, CancellationToken cancellationToken) =>
-        this.SendAsync(HttpMethod.Put, "v1/feed-credentials", Content(body, ClientJsonContext.Default.FeedCredentialBody), ClientJsonContext.Default.FeedCredentialResponse, true, cancellationToken)!;
-
-    /// <summary>Removes a feed credential (<c>DELETE /v1/feed-credentials/{id}</c>). Needs an admin token.</summary>
-    /// <param name="id">The credential's ID.</param>
-    /// <param name="cancellationToken">The cancellation token.</param>
-    /// <returns>A task.</returns>
-    public Task RemoveFeedCredentialAsync(long id, CancellationToken cancellationToken) =>
-        this.SendAsync<object>(HttpMethod.Delete, $"v1/feed-credentials/{id.ToString(CultureInfo.InvariantCulture)}", null, null, true, cancellationToken);
-
-    /// <summary>Adds a deploy key.</summary>
-    /// <param name="account">The account.</param>
-    /// <param name="body">The key.</param>
-    /// <param name="cancellationToken">The cancellation token.</param>
-    /// <returns>The key, with its ID.</returns>
-    public Task<DeployKeyResponse> AddDeployKeyAsync(string account, CreateDeployKeyBody body, CancellationToken cancellationToken) =>
-        this.SendAsync(HttpMethod.Post, $"v1/accounts/{Uri.EscapeDataString(account)}/deploy-keys", Content(body, ClientJsonContext.Default.CreateDeployKeyBody), ClientJsonContext.Default.DeployKeyResponse, false, cancellationToken)!;
-
-    /// <summary>Lists an account's deploy keys.</summary>
-    /// <param name="account">The account.</param>
-    /// <param name="cancellationToken">The cancellation token.</param>
-    /// <returns>The keys.</returns>
-    public Task<IReadOnlyList<DeployKeyResponse>> ListDeployKeysAsync(string account, CancellationToken cancellationToken) =>
-        this.SendAsync(HttpMethod.Get, $"v1/accounts/{Uri.EscapeDataString(account)}/deploy-keys", null, ClientJsonContext.Default.IReadOnlyListDeployKeyResponse, true, cancellationToken)!;
-
-    /// <summary>Revokes a deploy key.</summary>
-    /// <param name="account">The account.</param>
-    /// <param name="id">The key ID.</param>
-    /// <param name="cancellationToken">The cancellation token.</param>
-    /// <returns>A task.</returns>
-    public Task RevokeDeployKeyAsync(string account, string id, CancellationToken cancellationToken) =>
-        this.SendAsync<object>(HttpMethod.Delete, $"v1/accounts/{Uri.EscapeDataString(account)}/deploy-keys/{Uri.EscapeDataString(id)}", null, null, true, cancellationToken);
 
     /// <summary>Creates an account. Needs an admin token.</summary>
     /// <param name="body">The account to create.</param>
@@ -357,7 +229,35 @@ internal sealed class VersioneerClient
     /// <summary>Gets an access token for the credentials.</summary>
     /// <param name="cancellationToken">The cancellation token.</param>
     /// <returns>The token, or <c>null</c> for anonymous access.</returns>
-    public Task<string?> GetAccessTokenAsync(CancellationToken cancellationToken) => this.GetAccessTokenAsync(false, cancellationToken);
+    public async Task<string?> GetAccessTokenAsync(CancellationToken cancellationToken)
+    {
+        if (this.accessToken != null || this.credentials.IsAnonymous)
+        {
+            return this.accessToken;
+        }
+
+        if (this.credentials.AccessToken != null)
+        {
+            return this.accessToken = this.credentials.AccessToken;
+        }
+
+        if (this.credentials.IdToken is { } idToken)
+        {
+            return await this.ExchangeAsync(idToken, cancellationToken).ConfigureAwait(false);
+        }
+
+        using var key = KeyPairs.LoadPrivateKey(this.credentials.PrivateKey!);
+        return await this.RequestTokenAsync(
+            () => Task.FromResult(new Dictionary<string, string>
+            {
+                ["grant_type"] = "client_credentials",
+                ["client_assertion_type"] = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
+                ["client_assertion"] = KeyPairs.CreateAssertion(key, this.credentials.KeyId!, this.TokenUrl.ToString(), DateTimeOffset.UtcNow, this.http.Timeout),
+            }),
+            $"the key '{this.credentials.KeyId}'",
+            true,
+            cancellationToken).ConfigureAwait(false);
+    }
 
     private static string PackagePath(string package)
     {
@@ -380,8 +280,10 @@ internal sealed class VersioneerClient
             return delta < MaxRetryAfter ? delta : MaxRetryAfter;
         }
 
-        return TimeSpan.FromSeconds(Math.Pow(2, attempt - 1));
+        return Pause(attempt);
     }
+
+    private static TimeSpan Pause(int attempt) => TimeSpan.FromSeconds(Math.Min(MaxPause.TotalSeconds, Math.Pow(2, attempt - 1)));
 
     private static string Describe(Exception exception)
     {
@@ -411,78 +313,39 @@ internal sealed class VersioneerClient
         }
     }
 
-    private async Task<string?> GetAccessTokenAsync(bool optional, CancellationToken cancellationToken)
+    /// <summary>Exchanges the CI job's OIDC token (RFC 8693, plan §7.1).</summary>
+    private async Task<string> ExchangeAsync(IdTokenSource source, CancellationToken cancellationToken)
     {
-        if (this.accessToken != null || this.credentials.IsAnonymous || this.exchangeRefused)
-        {
-            return this.accessToken ?? this.credentials.AccessToken;
-        }
-
-        if (this.credentials.AccessToken != null)
-        {
-            return this.accessToken = this.credentials.AccessToken;
-        }
-
-        if (this.credentials.IdToken is { } idToken)
-        {
-            return await this.ExchangeAsync(idToken, optional, cancellationToken).ConfigureAwait(false);
-        }
-
-        using var key = DeployKeys.LoadPrivateKey(this.credentials.PrivateKey!);
+        // A new token for each attempt: the server accepts one only once, also when its answer got lost.
         return await this.RequestTokenAsync(
-            () => new Dictionary<string, string>
+            async () => new Dictionary<string, string>
             {
-                ["grant_type"] = "client_credentials",
-                ["client_assertion_type"] = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
-                ["client_assertion"] = DeployKeys.CreateAssertion(key, this.credentials.KeyId!, this.TokenUrl.ToString(), this.runId, this.gitRef, DateTimeOffset.UtcNow),
+                ["grant_type"] = "urn:ietf:params:oauth:grant-type:token-exchange",
+                ["subject_token"] = await SubjectTokenAsync().ConfigureAwait(false),
+                ["subject_token_type"] = "urn:ietf:params:oauth:token-type:jwt",
             },
-            $"the deploy key '{this.credentials.KeyId}'",
-            true,
+            $"the {source.Name} OIDC token",
+            source.IsFresh,
             cancellationToken).ConfigureAwait(false);
-    }
 
-    /// <summary>
-    /// Exchanges the CI job's OIDC token (RFC 8693, plan §7.1). For a read, a refused token falls back to anonymous
-    /// access with a warning, so public packages can still be read from a job no trust policy matches.
-    /// </summary>
-    private async Task<string?> ExchangeAsync(IdTokenSource source, bool optional, CancellationToken cancellationToken)
-    {
-        string subjectToken;
-        try
+        async Task<string> SubjectTokenAsync()
         {
-            subjectToken = await source.GetAsync(this.http, this.Audience, this.workingDirectory, cancellationToken).ConfigureAwait(false);
-        }
-        catch (Exception exception) when (exception is InvalidOperationException or HttpRequestException or JsonException || (exception is TaskCanceledException && !cancellationToken.IsCancellationRequested))
-        {
-            throw new VersioneerApiException(0, "IdTokenUnavailable", $"No OIDC token from {source.Name}: {Describe(exception)}", exception);
-        }
-
-        try
-        {
-            return await this.RequestTokenAsync(
-                () => new Dictionary<string, string>
-                {
-                    ["grant_type"] = "urn:ietf:params:oauth:grant-type:token-exchange",
-                    ["subject_token"] = subjectToken,
-                    ["subject_token_type"] = "urn:ietf:params:oauth:token-type:jwt",
-                },
-                $"the {source.Name} OIDC token",
-                source.IsFresh,
-                cancellationToken).ConfigureAwait(false);
-        }
-        catch (VersioneerApiException exception) when (optional && exception.Status is 400 or 401)
-        {
-            this.exchangeRefused = true;
-            this.log($"vnr: warning: {exception.Message} Continuing without a token.");
-            return null;
+            try
+            {
+                return await source.GetAsync(this.http, this.Audience, this.workingDirectory, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception exception) when (exception is InvalidOperationException or HttpRequestException or JsonException || (exception is TaskCanceledException && !cancellationToken.IsCancellationRequested))
+            {
+                throw new VersioneerApiException(0, "IdTokenUnavailable", $"No OIDC token from {source.Name}: {Describe(exception)}", exception);
+            }
         }
     }
 
-    private async Task<string> RequestTokenAsync(Func<Dictionary<string, string>> form, string what, bool repeatable, CancellationToken cancellationToken)
+    private async Task<string> RequestTokenAsync(Func<Task<Dictionary<string, string>>> form, string what, bool repeatable, CancellationToken cancellationToken)
     {
         for (var attempt = 1; ; attempt++)
         {
-            using var content = new FormUrlEncodedContent(form());
+            using var content = new FormUrlEncodedContent(await form().ConfigureAwait(false));
             try
             {
                 using var response = await this.http.PostAsync(new Uri("v1/auth/token", UriKind.Relative), content, cancellationToken).ConfigureAwait(false);
@@ -513,10 +376,10 @@ internal sealed class VersioneerClient
         }
     }
 
-    private async Task<T?> SendAsync<T>(HttpMethod method, string path, Func<HttpContent>? content, JsonTypeInfo<T>? responseType, bool repeatable, CancellationToken cancellationToken)
+    private async Task<T?> SendAsync<T>(HttpMethod method, string path, Func<HttpContent>? content, JsonTypeInfo<T>? responseType, bool repeatable, CancellationToken cancellationToken, int attempts = Attempts)
         where T : class
     {
-        var token = await this.GetAccessTokenAsync(method == HttpMethod.Get, cancellationToken).ConfigureAwait(false);
+        var token = await this.GetAccessTokenAsync(cancellationToken).ConfigureAwait(false);
         var refreshed = false;
         for (var attempt = 1; ; attempt++)
         {
@@ -547,11 +410,11 @@ internal sealed class VersioneerClient
                 {
                     refreshed = true;
                     this.accessToken = null;
-                    token = await this.GetAccessTokenAsync(false, cancellationToken).ConfigureAwait(false);
+                    token = await this.GetAccessTokenAsync(cancellationToken).ConfigureAwait(false);
                     continue;
                 }
 
-                if (!repeatable || !this.ShouldRetry(response.StatusCode, attempt))
+                if (!repeatable || !this.ShouldRetry(response.StatusCode, attempt, attempts))
                 {
                     var problem = await ReadAsync(response, ClientJsonContext.Default.Problem, cancellationToken).ConfigureAwait(false);
                     var code = problem?.Code ?? problem?.Title ?? response.StatusCode.ToString();
@@ -561,7 +424,7 @@ internal sealed class VersioneerClient
                         detail += " " + this.credentials.Hint;
                     }
 
-                    throw new VersioneerApiException((int)response.StatusCode, code, detail) { RetryAfter = response.Headers.RetryAfter?.Delta };
+                    throw new VersioneerApiException((int)response.StatusCode, code, detail);
                 }
 
                 await this.delay(RetryDelay(response, attempt), cancellationToken).ConfigureAwait(false);
@@ -573,7 +436,7 @@ internal sealed class VersioneerClient
                     throw Unreachable(exception);
                 }
 
-                await this.WaitOrThrowUnreachableAsync(exception, attempt, cancellationToken).ConfigureAwait(false);
+                await this.WaitOrThrowUnreachableAsync(exception, attempt, cancellationToken, attempts).ConfigureAwait(false);
             }
         }
 
@@ -581,16 +444,16 @@ internal sealed class VersioneerClient
             new(0, "Unreachable", $"{this.Server} couldn't be reached: {Describe(exception)}", exception);
     }
 
-    private async Task WaitOrThrowUnreachableAsync(Exception exception, int attempt, CancellationToken cancellationToken)
+    private async Task WaitOrThrowUnreachableAsync(Exception exception, int attempt, CancellationToken cancellationToken, int attempts = Attempts)
     {
-        if (!this.retry || attempt >= Attempts)
+        if (!this.retry || attempt >= attempts)
         {
             throw new VersioneerApiException(0, "Unreachable", $"{this.Server} couldn't be reached: {Describe(exception)}", exception);
         }
 
-        await this.delay(TimeSpan.FromSeconds(Math.Pow(2, attempt - 1)), cancellationToken).ConfigureAwait(false);
+        await this.delay(Pause(attempt), cancellationToken).ConfigureAwait(false);
     }
 
-    private bool ShouldRetry(HttpStatusCode status, int attempt) =>
-        this.retry && attempt < Attempts && (status is HttpStatusCode.TooManyRequests or HttpStatusCode.RequestTimeout || (int)status >= 500);
+    private bool ShouldRetry(HttpStatusCode status, int attempt, int attempts = Attempts) =>
+        this.retry && attempt < attempts && (status is HttpStatusCode.TooManyRequests or HttpStatusCode.RequestTimeout || (int)status >= 500);
 }

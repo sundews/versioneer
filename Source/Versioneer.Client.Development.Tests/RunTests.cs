@@ -127,7 +127,7 @@ public sealed class RunTests
         CiRun.Detect(Env(("TF_BUILD", "True"), ("BUILD_SOURCEBRANCH", "refs/heads/release/2.0"), ("BUILD_BUILDID", "9")))
             .Should().Be(new CiRun("azure-pipelines", "refs/heads/release/2.0", "9", null));
         CiRun.Detect(Env(("JENKINS_URL", "https://jenkins"), ("GIT_BRANCH", "origin/main"), ("BUILD_TAG", "jenkins-app-5")))
-            .Should().Be(new CiRun("jenkins", "refs/heads/main", "jenkins-app-5", null));
+            .Should().Be(new CiRun("jenkins", "refs/heads/main", "jenkins-app-5", null, Host: "jenkins"));
         CiRun.Detect(Env(("CI", "1")))!.Provider.Should().Be("ci");
         CiRun.Detect(Env()).Should().BeNull();
         await Task.CompletedTask;

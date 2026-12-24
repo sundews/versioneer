@@ -4,6 +4,11 @@ Status: Accepted, 2026-11-27. Plan §6, §7.2, §9, §12.1. Extends ADR 0004 and
 
 Note (2026-11-29): extended by ADR 0013. `vnr token` and `vnr deploy-key` replace `New-VersioneerToken.ps1`, which is
 removed.
+Note (2026-12-20): partly superseded by ADR 0025. Deploy keys, a claim's default scheme, private packages,
+`versions:record`, the limit per line and import are removed, and `vnr deploy-key generate` is now `vnr key generate`.
+Client assertions are for the admin key only and carry no `run_id`. The bootstrap admin, the access tokens (`sub` is
+`admin` or `oidc:…`, ADR 0014), the token endpoint, the signing keys, claims, the rate limits per instance, the audit
+log and OpenAPI stay.
 
 ## Context
 

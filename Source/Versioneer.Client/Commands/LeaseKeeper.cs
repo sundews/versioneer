@@ -66,16 +66,6 @@ internal static class LeaseKeeper
             "--server",
             client.Server.ToString(),
         };
-        if (server.KeyId != null)
-        {
-            args.AddRange(["--key-id", server.KeyId]);
-        }
-
-        if (server.PrivateKey != null)
-        {
-            args.AddRange(["--private-key", context.FullPath(server.PrivateKey)]);
-        }
-
         if (server.TimeoutSeconds is { } timeout)
         {
             args.AddRange(["--timeout", timeout.ToString(CultureInfo.InvariantCulture)]);
@@ -226,7 +216,7 @@ internal static class LeaseKeeper
 
             try
             {
-                var lease = await client.RenewLeaseAsync(options.Package, id, cancellationToken).ConfigureAwait(false);
+                var lease = await client.RenewLeaseAsync(options.Package, id, false, cancellationToken).ConfigureAwait(false);
                 lastSuccess = DateTimeOffset.UtcNow;
                 if (lease.IsEnded)
                 {

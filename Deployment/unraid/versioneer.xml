@@ -10,7 +10,7 @@
   <Privileged>false</Privileged>
   <Support>https://github.com/sundews/versioneer/blob/main/Documentation/unraid.md</Support>
   <Project>https://github.com/sundews/versioneer</Project>
-  <Overview>Versioneer, a version authority for package builds: CI asks it for the next version instead of reading it from a package feed. The image has no shell, so the console button does nothing; manage it with vnr from another machine.</Overview>
+  <Overview>Versioneer, a version authority for package builds: it lets one stable build at a time number a package, and CI numbers versions from the repository's release tags instead of reading them from a package feed. The image has no shell, so the console button does nothing; manage it with vnr from another machine.</Overview>
   <Category>Tools: Productivity:</Category>
   <WebUI>http://[IP]:[PORT:8080]/v1/info</WebUI>
   <TemplateURL/>

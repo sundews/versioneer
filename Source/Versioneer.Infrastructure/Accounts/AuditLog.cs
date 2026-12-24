@@ -9,12 +9,12 @@ namespace Versioneer.Infrastructure.Accounts;
 
 using System;
 using System.Collections.Generic;
+using System.Data.Common;
 using System.IO;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
-using Npgsql;
 
 /// <summary>
 /// The append-only audit log (plan §5.1, §7.4). Events are written in the same transaction as the change they
@@ -22,13 +22,13 @@ using Npgsql;
 /// </summary>
 public sealed class AuditLog
 {
-    private readonly NpgsqlDataSource dataSource;
+    private readonly VersioneerDatabase database;
 
     /// <summary>Initializes a new instance of the <see cref="AuditLog"/> class.</summary>
-    /// <param name="dataSource">The data source.</param>
-    public AuditLog(NpgsqlDataSource dataSource)
+    /// <param name="database">The database.</param>
+    public AuditLog(VersioneerDatabase database)
     {
-        this.dataSource = dataSource;
+        this.database = database;
     }
 
     /// <summary>Builds a details object from name/value pairs; <c>null</c> values are left out.</summary>
@@ -62,27 +62,26 @@ public sealed class AuditLog
     /// <returns>The events.</returns>
     public async Task<IReadOnlyList<AuditEvent>> ListAsync(string? target, int limit, CancellationToken cancellationToken)
     {
-        await using var command = this.dataSource.CreateCommand(
-            "select id, at, actor, action, target, details from audit_events where ($1::text is null or target = $1) order by id desc limit $2");
-        command.Parameters.Add(new NpgsqlParameter { Value = (object?)target ?? DBNull.Value });
-        command.Parameters.Add(new NpgsqlParameter { Value = Math.Clamp(limit, 1, 1000) });
+        await using var connection = await this.database.DataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using var command = this.database.Command(connection, null, this.database.Statements.ListAuditEvents, target, Math.Clamp(limit, 1, 1000));
         var events = new List<AuditEvent>();
         await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
         while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
         {
             events.Add(new AuditEvent(
                 reader.GetInt64(0),
-                reader.GetDateTime(1),
+                reader.GetUtc(1),
                 reader.GetString(2),
                 reader.GetString(3),
                 reader.GetString(4),
-                reader.IsDBNull(5) ? null : reader.GetString(5)));
+                reader.GetStringOrNull(5)));
         }
 
         return events;
     }
 
     /// <summary>Appends an event inside a transaction.</summary>
+    /// <param name="database">The database.</param>
     /// <param name="connection">The connection.</param>
     /// <param name="transaction">The transaction.</param>
     /// <param name="actor">Who did it.</param>
@@ -92,22 +91,23 @@ public sealed class AuditLog
     /// <param name="cancellationToken">The cancellation token.</param>
     /// <returns>A task.</returns>
     internal static async Task AppendAsync(
-        NpgsqlConnection connection,
-        NpgsqlTransaction transaction,
+        VersioneerDatabase database,
+        DbConnection connection,
+        DbTransaction transaction,
         string actor,
         string action,
         string target,
         string? details,
         CancellationToken cancellationToken)
     {
-        await using var command = new NpgsqlCommand(
-            "insert into audit_events (actor, action, target, details) values ($1, $2, $3, $4)",
+        await using var command = database.Command(
             connection,
-            transaction);
-        command.Parameters.Add(new NpgsqlParameter { Value = actor });
-        command.Parameters.Add(new NpgsqlParameter { Value = action });
-        command.Parameters.Add(new NpgsqlParameter { Value = target });
-        command.Parameters.Add(new NpgsqlParameter { Value = (object?)details ?? DBNull.Value });
+            transaction,
+            "insert into audit_events (actor, action, target, details) values ($1, $2, $3, $4)",
+            actor,
+            action,
+            target,
+            details);
         await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
 }

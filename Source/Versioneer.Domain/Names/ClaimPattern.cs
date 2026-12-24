@@ -12,7 +12,7 @@ using System.Diagnostics.CodeAnalysis;
 using Versioneer.Domain.Ecosystems;
 
 /// <summary>
-/// A name pattern in a claim, a deploy key or the protected-names list (plan §6.2): an exact name or a prefix
+/// A name pattern in a claim, a trust policy or the protected-names list (plan §6.2): an exact name or a prefix
 /// (<c>Sundew*</c>), in one ecosystem or in all (<c>*</c>). Written <c>nuget/Sundew*</c>; <c>*:Sundew*</c> and
 /// <c>*/Sundew*</c> mean all ecosystems. Matched case-insensitively.
 /// </summary>
@@ -44,7 +44,7 @@ public sealed record ClaimPattern
     /// <summary>Gets a value indicating whether the pattern is a prefix.</summary>
     public bool IsPrefix { get; }
 
-    /// <summary>Parses <c>ecosystem/pattern</c> for a claim or deploy key, applying the claim rules.</summary>
+    /// <summary>Parses <c>ecosystem/pattern</c> for a claim or trust policy, applying the claim rules.</summary>
     /// <param name="value">The value.</param>
     /// <param name="ecosystems">The known ecosystems, which validate exact names.</param>
     /// <param name="pattern">The pattern.</param>

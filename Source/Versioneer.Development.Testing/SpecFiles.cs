@@ -68,13 +68,9 @@ public static class SpecFiles
     private static BumpVector ReadBumpVector(JsonElement element, DateTime buildDateTime)
     {
         var state = element.GetProperty("state");
-        var line = OptionalString(state, "line");
         var bumpState = new BumpVectorState(
-            OptionalString(state, "scheme") is { } scheme ? VersioningScheme.Parse(scheme) : null,
-            line == null ? null : ParseLine(line),
+            VersioningScheme.Parse(state.GetProperty("scheme").GetString()!),
             state.GetProperty("known").EnumerateArray().Select(x => NuGetVersion.Parse(x.GetString()!)).ToList(),
-            state.GetProperty("hasExpectedFeed").GetBoolean(),
-            state.GetProperty("seenInLine").GetBoolean(),
             state.TryGetProperty("patchStep", out var step) ? step.GetInt32() : PatchSteps.Default);
         var requests = element.GetProperty("requests").EnumerateArray().Select(ReadBumpRequest).ToList();
         return new BumpVector(element.GetProperty("id").GetString()!, bumpState, requests, buildDateTime);
@@ -84,28 +80,16 @@ public static class SpecFiles
     {
         var expected = element.GetProperty("expected");
         var at = OptionalString(element, "at");
-        bool? seenBefore = element.TryGetProperty("seenInLineBefore", out var seen) ? seen.GetBoolean() : null;
-        var expectedLine = OptionalString(expected, "line");
         return new BumpVectorRequest(
-            element.TryGetProperty("scheme", out _),
-            OptionalString(element, "scheme"),
+            element.GetProperty("releaseBase").GetString(), // required, null when no release is on the history
+            element.TryGetProperty("hotfix", out var hotfix) && hotfix.GetBoolean(),
             OptionalString(element, "base"),
             Enum.Parse<Bump>(element.GetProperty("bump").GetString()!, ignoreCase: true),
             element.GetProperty("isStable").GetBoolean(),
             at == null ? null : ParseUtc(at),
-            seenBefore,
             OptionalString(expected, "version"),
-            expectedLine == null ? null : ParseLine(expectedLine),
-            expected.TryGetProperty("lineMoved", out var moved) && moved.GetBoolean(),
-            OptionalString(expected, "error") is { } error ? Enum.Parse<VersioningError>(error) : null,
-            element.TryGetProperty("leaseBase", out _),
-            OptionalString(element, "leaseBase"),
-            element.TryGetProperty("hotfix", out var hotfix) && hotfix.GetBoolean(),
-            OptionalString(element, "hotfixBase"));
+            OptionalString(expected, "error") is { } error ? Enum.Parse<VersioningError>(error) : null);
     }
-
-    private static Line ParseLine(string value) =>
-        Line.TryParse(value, out var line) ? line : throw new FormatException($"Invalid line {value}");
 
     private static string? OptionalString(JsonElement element, string name) =>
         element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;

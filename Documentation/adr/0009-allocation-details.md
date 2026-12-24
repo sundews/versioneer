@@ -1,7 +1,11 @@
 # 0009. Allocation details settled in Phase 1
 
-Status: Accepted, 2026-11-27. Plan §3.3–§3.5, §12.1. Extends ADR 0002 and ADR 0007.
-The point on modes without a line is superseded by ADR 0010.
+Status: Superseded by ADR 0025, 2026-12-20 (accepted 2026-11-27). Plan §3.3–§3.5, §12.1. Extended ADR 0002 and ADR
+0007. The point on modes without a line was superseded by ADR 0010.
+
+Note (2026-12-20): the server allocates nothing any more (ADR 0025); `vnr` recognises a re-run by the trailers of its
+marker or release tag (ADR 0024). The package row stays the lock unit, now for the leases (ADR 0022). Invalid versions
+and unknown placeholders are still refused, by `vnr` with the same codes.
 
 ## Context
 

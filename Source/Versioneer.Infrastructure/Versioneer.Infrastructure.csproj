@@ -4,6 +4,7 @@
     <IsAotCompatible>true</IsAotCompatible>
   </PropertyGroup>
   <ItemGroup>
+    <PackageReference Include="Microsoft.Data.SqlClient" />
     <PackageReference Include="Npgsql" />
     <PackageReference Include="YamlDotNet" />
   </ItemGroup>
@@ -11,8 +12,10 @@
     <ProjectReference Include="..\Versioneer.Domain\Versioneer.Domain.csproj" />
   </ItemGroup>
   <ItemGroup>
-    <!-- Applied in name order by MigrationRunner. Never edit a migration that has shipped; add a new one. -->
-    <EmbeddedResource Include="Migrations\*.sql" LogicalName="Versioneer.Migrations.%(Filename)%(Extension)" />
+    <!-- Applied in name order by MigrationRunner. Never edit a migration that has shipped; add a new one, with the same
+         name for each provider. -->
+    <EmbeddedResource Include="Migrations\Postgres\*.sql" LogicalName="Versioneer.Migrations.Postgres.%(Filename)%(Extension)" />
+    <EmbeddedResource Include="Migrations\SqlServer\*.sql" LogicalName="Versioneer.Migrations.SqlServer.%(Filename)%(Extension)" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Versioneer.Infrastructure.Development.Tests" />

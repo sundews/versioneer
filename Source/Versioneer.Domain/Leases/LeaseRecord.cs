@@ -11,7 +11,7 @@ using System;
 
 /// <summary>
 /// A lease on a package (ADR 0022): a place in its waiting line, then the one critical section in which a build finds
-/// its release base and allocates the next stable version.
+/// its release base and reserves the next stable version in git (ADR 0024).
 /// </summary>
 /// <param name="Id">The lease's ID.</param>
 /// <param name="PackageId">The package.</param>
@@ -31,13 +31,6 @@ using System;
 /// <param name="RunAttempt">The run's attempt, as the client sent it, or <c>null</c>.</param>
 /// <param name="Stage">The stage of the build.</param>
 /// <param name="Commit">The commit the build is built from, or <c>null</c>.</param>
-/// <param name="BaseSet">Whether the holder stored its release base (also when there is none yet).</param>
-/// <param name="BaseVersion">The release base: the highest stable version on the commit's history, or <c>null</c>.</param>
-/// <param name="BaseCommit">The release base's commit, or <c>null</c>.</param>
-/// <param name="AllocationId">The allocation made with it, or <c>null</c>.</param>
-/// <param name="Hotfix">
-/// Whether the holder builds a hotfix of the release base (ADR 0023): the next patch in the base's room, set with the base.
-/// </param>
 public sealed record LeaseRecord(
     Guid Id,
     long PackageId,
@@ -56,12 +49,7 @@ public sealed record LeaseRecord(
     string? RunIdentity,
     string? RunAttempt,
     string Stage,
-    string? Commit,
-    bool BaseSet,
-    string? BaseVersion,
-    string? BaseCommit,
-    long? AllocationId,
-    bool Hotfix = false)
+    string? Commit)
 {
     /// <summary>Gets a value indicating whether the lease is waiting or held.</summary>
     public bool IsLive => this.State != LeaseState.Ended;
