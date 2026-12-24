@@ -195,11 +195,17 @@ try {
         $is32Bit = [BitConverter]::ToUInt16($header, [BitConverter]::ToInt32($header, 0x3C) + 4) -eq 0x14c
         $iisFolder = Join-Path ($is32Bit ? ${env:ProgramFiles(x86)} : $env:ProgramFiles) 'IIS Express'
         $config = (Get-Content (Join-Path $iisFolder 'config/templates/PersonalWebServer/applicationhost.config') -Raw)
-        $config = $config.Replace('%IIS_SITES_HOME%\WebSite1', $site).Replace(':8080:localhost', "127.0.0.1:${Port}:")
-        $config = $config.Replace('<section name="asp" ', '<section name="aspNetCore" overrideModeDefault="Allow" /><section name="asp" ')
-        $config = $config.Replace('<globalModules>', '<globalModules><add name="AspNetCoreModuleV2" image="%IIS_BIN%\Asp.Net Core Module\V2\aspnetcorev2.dll" />')
-        $config = $config.Replace('<modules>', '<modules><add name="AspNetCoreModuleV2" lockItem="true" />')
-        Set-Content applicationhost.config $config
+        $config = [xml] $config.Replace('%IIS_SITES_HOME%\WebSite1', $site).Replace(':8080:localhost', "127.0.0.1:${Port}:")
+        # The ASP.NET Core Module, which only some installations have in the template already.
+        function Set-ConfigElement([string] $Parent, [string] $Element, [hashtable] $Attributes) {
+            $parentNode = $config.SelectSingleNode($Parent)
+            $node = $parentNode.SelectSingleNode("$Element[@name='$($Attributes.name)']") ?? $parentNode.AppendChild($config.CreateElement($Element))
+            foreach ($name in $Attributes.Keys) { $node.SetAttribute($name, $Attributes[$name]) }
+        }
+        Set-ConfigElement "//sectionGroup[@name='system.webServer']" section @{ name = 'aspNetCore'; overrideModeDefault = 'Allow' }
+        Set-ConfigElement '//globalModules' add @{ name = 'AspNetCoreModuleV2'; image = '%IIS_BIN%\Asp.Net Core Module\V2\aspnetcorev2.dll' }
+        Set-ConfigElement '//modules' add @{ name = 'AspNetCoreModuleV2'; lockItem = 'true' }
+        $config.Save((Join-Path $work 'applicationhost.config'))
         $process = Start-Process (Join-Path $iisFolder 'iisexpress.exe') -PassThru -NoNewWindow -RedirectStandardOutput server.log -RedirectStandardError server.err -ArgumentList "/config:$work\applicationhost.config", '/site:WebSite1', '/trace:error'
     }
     else {

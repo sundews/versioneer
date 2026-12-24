@@ -343,7 +343,8 @@ jobs:
   image-publish:
     # Joins the two architectures into one multi-arch image and signs it (keyless, with the workflow's OIDC identity).
     name: Publish the image
-    needs: [version, build, vnr, image, templates]
+    # Not vnr: a release publishes none of its packages, and GitHub can be short of macOS runners.
+    needs: [version, build, image, templates]
     if: (github.event_name == 'workflow_dispatch' && inputs.publish-image) || needs.version.outputs.release == 'true'
     runs-on: ubuntu-latest
     permissions:
@@ -407,7 +408,7 @@ jobs:
     # Turns the reserved version into the release tag, or gives it back when nothing was published. After a failed
     # publish the reservation stays: re-run the failed jobs, and they publish the same version.
     name: Complete the release
-    needs: [version, build, vnr, image, templates, image-publish]
+    needs: [version, build, image, templates, image-publish]
     if: always() && needs.version.outputs.release == 'true' && needs.version.outputs.version != ''
     runs-on: ubuntu-latest
     permissions:
@@ -432,10 +433,10 @@ jobs:
   deploy:
     # Uploads the site to the web host that runs https://versioneer.net (Documentation/iis.md). A release is tagged first.
     name: Deploy
-    needs: [version, build, vnr, image, templates, image-publish, complete]
+    needs: [version, build, image, templates, image-publish, complete]
     if: >-
       !cancelled() && needs.version.outputs.publish == 'true'
-      && needs.build.result == 'success' && needs.vnr.result == 'success' && needs.image.result == 'success' && needs.templates.result == 'success'
+      && needs.build.result == 'success' && needs.image.result == 'success' && needs.templates.result == 'success'
       && (needs.version.outputs.release != 'true' || (needs.image-publish.result == 'success' && needs.complete.result == 'success'))
     runs-on: windows-latest
     permissions:

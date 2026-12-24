@@ -30,12 +30,13 @@ deployed, and that is a separate decision from releasing.
    before the image is published, the reserved version is given back, and **Re-run all jobs** gets a new one (**Re-run
    failed jobs** stops with a message that says so); when publishing fails, re-running the failed jobs publishes the
    same version. `latest` only moves to a higher version.
-4. **Deploying is the last job**, after every test, and for a release after the tag. `Source/Build/Deploy-Ftp.ps1`
-   uploads over FTP with TLS and a checked certificate, only the files that changed since the last deployment, whose
-   hashes it keeps in `App_Data/deployed.json`. The rest of `App_Data`, with the site's settings and keys, isn't
-   touched. `app_offline.htm` stops the server while files change; `vnr` waits for it. The job then checks that the
-   site runs the new version and reaches its database. Builds of `main` may overtake each other: one is skipped when the
-   site already runs a later commit. A tag deploys any commit.
+4. **Deploying is the last job**, after every test of the server, and for a release after the tag. (The `vnr` packages
+   aren't waited for: a release doesn't publish them.) `Source/Build/Deploy-Ftp.ps1` uploads over FTP with TLS and a
+   checked certificate, only the files that changed since the last deployment, whose hashes it keeps in
+   `App_Data/deployed.json`. The rest of `App_Data`, with the site's settings and keys, isn't touched.
+   `app_offline.htm` stops the server while files change; `vnr` waits for it. The job then checks that the site runs the
+   new version and reaches its database. Builds of `main` may overtake each other: one is skipped when the site already
+   runs a later commit. A tag deploys any commit.
 
 ## Consequences
 
