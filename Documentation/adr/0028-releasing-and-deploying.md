@@ -19,8 +19,11 @@ deployed, and that is a separate decision from releasing.
    | `=> publish` | `publish` | prerelease | yes |
    | none of these | | prerelease | no |
 
-   The order doesn't matter, and `minor` or `major` may be added for a release's bump (`=> release + minor`); without
-   one, a release is the next patch. A tag works on any commit, and the build removes it so it can be pushed again.
+   `+` separates the actions, in any order. A release takes its bump after the word: `=> release minor`,
+   `=> release major + publish`; without one it is the next patch, and so is a release by tag. The bump is said and not
+   analysed: `sva` compares the public API of libraries, which Versioneer doesn't publish. An action with anything else
+   beside it fails the build, rather than releasing what nobody meant. A tag works on any commit, and the build removes
+   it so it can be pushed again.
    Messages on other branches and in pull requests do nothing: their builds are the stage `none`. Nor do they in a
    manual run, which builds a prerelease and can publish its image.
 2. **Versioneer versions itself**, as the package `nuget/Versioneer.Tool`, with the `vnr` of the commit that is built.

@@ -4,9 +4,8 @@ server: https://versioneer.net
 package: nuget/Versioneer.Tool
 scheme: three-part
 base: "0.1" # until the first release
-# The workflow names the stage (Source/Build/Get-BuildPlan.ps1). Other branches and pull requests are the stage none.
+# The workflow names the stage and the bump (Source/Build/Get-BuildPlan.ps1). Other branches and pull requests are the
+# stage none.
 stages:
   prod: { match: "refs/tags/release(\\+publish)?" }
   ci:   { match: "refs/(heads/main|tags/publish)", prerelease: "u{DateTime}-{Stage}" }
-bump:
-  commitMessage: { major: "=>[^\\r\\n]*\\bmajor\\b", minor: "=>[^\\r\\n]*\\bminor\\b" }

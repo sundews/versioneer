@@ -72,12 +72,13 @@ The last commit message on `main` decides, or a pushed tag of the same name (wit
 
 | Message | Tag | |
 |---|---|---|
-| `=> release` | `release` | Releases a stable version, without deploying it |
+| `=> release` | `release` | Releases a stable version, the next patch, without deploying it |
+| `=> release minor` | | The same with that bump: `patch`, `minor` or `major` |
 | `=> publish` | `publish` | Deploys a prerelease to https://versioneer.net |
 | `=> release + publish` | `release+publish` | Releases a stable version and deploys it |
 | none of these | | Builds a prerelease |
 
-Add `minor` or `major` for that bump, e.g. `=> release + minor`. See
+`+` separates the actions, e.g. `=> release minor + publish`. See
 [ADR 0028](Documentation/adr/0028-releasing-and-deploying.md).
 
 ## Run the server
