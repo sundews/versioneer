@@ -206,7 +206,7 @@ try {
         Set-ConfigElement '//globalModules' add @{ name = 'AspNetCoreModuleV2'; image = '%IIS_BIN%\Asp.Net Core Module\V2\aspnetcorev2.dll' }
         Set-ConfigElement '//modules' add @{ name = 'AspNetCoreModuleV2'; lockItem = 'true' }
         $config.Save((Join-Path $work 'applicationhost.config'))
-        $process = Start-Process (Join-Path $iisFolder 'iisexpress.exe') -PassThru -NoNewWindow -RedirectStandardOutput server.log -RedirectStandardError server.err -ArgumentList "/config:$work\applicationhost.config", '/site:WebSite1', '/trace:error'
+        $process = Start-Process (Join-Path $iisFolder 'iisexpress.exe') -PassThru -NoNewWindow -RedirectStandardOutput server.log -RedirectStandardError server.err -ArgumentList "/config:$work\applicationhost.config", '/site:WebSite1', '/trace:error', '/systray:false'
     }
     else {
         $process = Start-Process $serverExe -PassThru -NoNewWindow -RedirectStandardOutput server.log -RedirectStandardError server.err -ArgumentList $serverArguments
