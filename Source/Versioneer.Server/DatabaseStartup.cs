@@ -20,15 +20,17 @@ using Versioneer.Infrastructure;
 
 /// <summary>
 /// Prepares the database after the server has started, with <c>Versioneer:Database:StartFirst</c> (ADR 0027): until the
-/// database answers and is migrated, however long that takes, requests get 503 and are asked to come back. IIS needs
-/// this: it doesn't start a server again that gave up, but answers with an error until somebody recycles the site.
+/// database answers and is migrated, however long that takes, requests wait a few seconds, which is enough when the
+/// server only woke up, and then get 503 and are asked to come back. IIS needs this: it doesn't start a server again that gave up, but answers with an error until somebody recycles the site.
 /// </summary>
 internal sealed partial class DatabaseStartup
 {
     private static readonly TimeSpan RetryInterval = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan RequestPatience = TimeSpan.FromSeconds(8);
     private readonly VersioneerDatabase database;
     private readonly bool migrate;
     private readonly ILogger<DatabaseStartup> logger;
+    private readonly TaskCompletionSource ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private volatile bool isWaiting;
 
     /// <summary>Initializes a new instance of the <see cref="DatabaseStartup"/> class.</summary>
@@ -56,7 +58,7 @@ internal sealed partial class DatabaseStartup
     /// <returns>A task.</returns>
     public async Task AnswerAsync(HttpContext context, RequestDelegate next)
     {
-        if (this.isWaiting && context.Request.Path.Value is not ("/health/live" or "/v1/info"))
+        if (this.isWaiting && context.Request.Path.Value is not ("/health/live" or "/v1/info") && !await this.WaitAsync(context.RequestAborted).ConfigureAwait(false))
         {
             context.Response.Headers.RetryAfter = RetryInterval.TotalSeconds.ToString(CultureInfo.InvariantCulture);
             await Api.Problems.Create(StatusCodes.Status503ServiceUnavailable, "DatabaseUnavailable", "The server waits for its database. Try again in a moment.")
@@ -69,6 +71,19 @@ internal sealed partial class DatabaseStartup
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "The database isn't ready (attempt {Attempt}): {Reason} Requests get 503 until it is.")]
     private static partial void LogWaiting(ILogger logger, int attempt, string reason);
+
+    private async Task<bool> WaitAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            await this.ready.Task.WaitAsync(RequestPatience, cancellationToken).ConfigureAwait(false);
+            return true;
+        }
+        catch (Exception exception) when (exception is TimeoutException or OperationCanceledException)
+        {
+            return false;
+        }
+    }
 
     private async Task PrepareAsync(CancellationToken cancellationToken)
     {
@@ -86,6 +101,7 @@ internal sealed partial class DatabaseStartup
                 }
 
                 this.isWaiting = false;
+                this.ready.SetResult();
                 return;
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)

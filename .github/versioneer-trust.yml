@@ -3,7 +3,7 @@
 account: sundews
 package: nuget/Versioneer.Tool
 policies:
-  - name: github
+  - name: github-versioneer # unique in the account
     issuer: github
     match:
       repository: sundews/versioneer

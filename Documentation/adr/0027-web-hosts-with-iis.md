@@ -20,9 +20,9 @@ little as 50 MB.
    `/run/secrets` (which isn't looked for on Windows, where it would be a folder at the drive's root that other customers
    of the host might create). IIS serves nothing from `App_Data`, and an upload of a new version doesn't touch it. Environment
    variables in `web.config` would be overwritten by each upload.
-3. **The server starts before its database** there (`Versioneer:Database:StartFirst`): it answers 503 until the database is
-   ready. IIS doesn't start a server again that gave up, so a database outage would have stopped the site until somebody
-   recycled it.
+3. **The server starts before its database** there (`Versioneer:Database:StartFirst`): requests wait up to 8 seconds for
+   the database, and then get 503 until it is ready. IIS doesn't start a server again that gave up, so a database outage
+   would have stopped the site until somebody recycled it.
 4. **Taking a lease deletes the package's leases that ended more than 90 days ago**, except the one with the highest
    fencing number, from which the next number follows.
 

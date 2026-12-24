@@ -163,16 +163,13 @@ public sealed class HostingTests
             (await early.Content.ReadAsStringAsync()).Should().Contain("DatabaseUnavailable");
         }
 
+        // A request that comes while the database comes up waits for it.
         await database.SetAvailableAsync(true);
-        var ready = 503;
-        for (var attempt = 0; attempt < 120 && ready == 503; attempt++)
+        using (var ready = await server.Client.GetAsync(new Uri("/health/ready", UriKind.Relative)))
         {
-            await Task.Delay(250);
-            using var response = await server.Client.GetAsync(new Uri("/health/ready", UriKind.Relative));
-            ready = (int)response.StatusCode;
+            ((int)ready.StatusCode).Should().Be(200);
         }
 
-        ready.Should().Be(200);
         (await server.AdminTokenAsync()).Should().NotBeEmpty("the database is migrated");
     }
 
