@@ -97,7 +97,7 @@ vnr account create sundews @admin
 vnr trust apply -f ../Sundew.Reactive/.github/versioneer-trust.yml @admin
 ```
 
-Then add the Actions variable `VERSIONEER_SERVER` with the address in GitHub, as in
+Then add the Actions secret `VERSIONEER_SERVER` with the address in GitHub, as in
 [the guide for Azure](azure-free.md#5-tell-github).
 
 ## Updating

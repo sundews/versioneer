@@ -98,9 +98,10 @@ The policy claims the package's name for the account and says which repository, 
 
 ## 5. Tell GitHub
 
-In the package's repository (or the organization, for all of them), add an Actions **variable**, not a secret, named
-`VERSIONEER_SERVER`, with the address: **Settings** → **Secrets and variables** → **Actions** → **Variables**. The
-workflow passes it to `vnr` as an environment variable.
+In the package's repository (or the organization, for all of them), add an Actions **secret** named `VERSIONEER_SERVER`,
+with the address: **Settings** → **Secrets and variables** → **Actions** → **Secrets**. The workflow passes it to `vnr` as
+an environment variable: `VERSIONEER_SERVER: ${{ secrets.VERSIONEER_SERVER }}`. As a secret, the address of a private
+server doesn't show in the logs. A public address can also be in `versioneer.yml` (`server: <url>`).
 
 ## What it costs
 
