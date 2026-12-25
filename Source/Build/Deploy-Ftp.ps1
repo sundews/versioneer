@@ -138,6 +138,25 @@ function Test-RemoteFile($File) {
     finally { Remove-Item -LiteralPath $copy }
 }
 
+# Sends a file of whole 64 KB blocks in two parts, and returns whether the server has it then. curl's encrypted upload of
+# exactly one such block ends in a way that IIS answers with a bare 550.
+function Send-FileInParts($File) {
+    $bytes = [IO.File]::ReadAllBytes($File.Local)
+    if ($bytes.Length -eq 0 -or $bytes.Length % 65536 -ne 0) { return $false }
+    $script:touched = $true
+    $part = New-TemporaryFile
+    try {
+        $url = "url = $(ConvertTo-CurlValue (Get-RemoteUrl (Join-RemotePath $script:site $File.Remote)))"
+        $upload = "upload-file = $(ConvertTo-CurlValue $part.FullName)"
+        [IO.File]::WriteAllBytes($part.FullName, $bytes[0..39999])
+        if ((Invoke-Curl 'ftp-create-dirs', $upload, $url).ExitCode -ne 0) { return $false }
+        [IO.File]::WriteAllBytes($part.FullName, $bytes[40000..($bytes.Length - 1)])
+        if ((Invoke-Curl 'append', $upload, $url).ExitCode -ne 0) { return $false }
+    }
+    finally { Remove-Item -LiteralPath $part }
+    return Test-RemoteFile $File
+}
+
 # Renames a file to *.old, which Windows allows while a program runs it, and returns whether that worked.
 function Move-RemoteFileAside([string] $Path) {
     $remote = Join-RemotePath $script:site $Path
@@ -235,12 +254,14 @@ if ($changed.Count -or $removed.Count) {
             $failed = @(foreach ($file in $failed) {
                 if (-not $looked.Add($file.Remote)) { $file; continue }
                 if (Test-RemoteFile $file) { Write-Host "$($file.Remote) is refused, but the server has the same file."; continue }
+                if (Send-FileInParts $file) { Write-Host "$($file.Remote) is refused in one piece: sent in two."; continue }
                 # Without web.config, IIS wouldn't know that the site is stopped.
                 if ($file.Remote -ne 'web.config' -and (Move-RemoteFileAside $file.Remote)) {
                     $script:touched = $true
                     $aside["$($file.Remote).old"] = $stale["$($file.Remote).old"] = ''
                     Send-Text $manifestPath ($stale | ConvertTo-Json -Compress)
                     Write-Host "$($file.Remote) is refused: the old file is renamed, the next deployment deletes it."
+                    if (Send-FileInParts $file) { continue }
                 }
                 else { Write-Host "$($file.Remote) is refused and can't be renamed." }
                 $file
