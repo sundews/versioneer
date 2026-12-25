@@ -13,7 +13,7 @@ It takes about 20 minutes. You need:
 The examples call the Unraid server `tower`; use its name or IP address.
 
 - [1. Publish the image](#1-publish-the-image)
-- [2. Build vnr on the PC](#2-build-vnr-on-the-pc)
+- [2. Install vnr on the PC](#2-install-vnr-on-the-pc)
 - [3. Prepare Unraid](#3-prepare-unraid)
 - [4. Add the containers](#4-add-the-containers)
 - [5. Try it](#5-try-it)
@@ -53,22 +53,18 @@ ssh root@tower "docker load -i /tmp/versioneer.tar && rm /tmp/versioneer.tar"
 
 Then use `versioneer:local` as the repository in step 4.
 
-## 2. Build vnr on the PC
+## 2. Install vnr on the PC
 
-`vnr` isn't on NuGet yet. Build it from the checkout:
+Install `vnr` from nuget.org with the .NET SDK 10 or later:
 
 ```powershell
-dotnet publish Source/Versioneer.Cli -c Release -r win-x64 -o artifacts/publish/vnr -p:PublishAot=false
+dotnet tool update Versioneer.Tool -g --version 0.1.*
 ```
-
-`-p:PublishAot=false` skips Native AOT, which on Windows needs the Visual Studio C++ build tools. The CI workflow's
-`vnr-packages-*` artifacts hold the dotnet tool packages too.
 
 Work in a folder of its own, outside the checkout, so the keys you create never end up in a commit. So the examples
 stay short:
 
 ```powershell
-Set-Alias vnr "$PWD/artifacts/publish/vnr/vnr.exe"
 New-Item -ItemType Directory -Force $HOME/versioneer-demo | Set-Location
 $env:VERSIONEER_SERVER = 'http://tower:8080'
 $admin = @('--key-id', 'admin', '--private-key', 'admin.pem')
@@ -225,22 +221,18 @@ jobs:
         with: { fetch-depth: 0 }
       - uses: actions/setup-dotnet@v4
         with: { dotnet-version: 11.x }
-      - name: Build vnr
-        # Until vnr is published, build it from source.
-        run: |
-          git clone --depth 1 https://github.com/sundews/versioneer.git "$RUNNER_TEMP/versioneer"
-          dotnet publish "$RUNNER_TEMP/versioneer/Source/Versioneer.Cli" -c Release -r linux-x64 -p:PublishAot=false -o "$RUNNER_TEMP/vnr"
+      - run: dotnet tool update Versioneer.Tool -g --version 0.1.*
       - name: Prepare
         id: prepare
-        run: $RUNNER_TEMP/vnr/vnr prepare -p nuget/Demo.Tool --stage production -o ">|lease={Lease}{NL}" --output-file $GITHUB_OUTPUT
+        run: vnr prepare -p nuget/Demo.Tool --stage production -o ">|lease={Lease}{NL}" --output-file $GITHUB_OUTPUT
       - name: Version
         id: version
         run: >
-          $RUNNER_TEMP/vnr/vnr conclude -p nuget/Demo.Tool --stage production --base 1.0
+          vnr conclude -p nuget/Demo.Tool --stage production --base 1.0
           --lease "${{ steps.prepare.outputs.lease }}" -o ">|version={Version}{NL}" --output-file $GITHUB_OUTPUT
       - name: Complete
         if: always()
-        run: $RUNNER_TEMP/vnr/vnr complete --version "${{ steps.version.outputs.version }}" --publish-outcome "${{ job.status }}"
+        run: vnr complete --version "${{ steps.version.outputs.version }}" --publish-outcome "${{ job.status }}"
 ```
 
 Run it twice from the **Actions** tab with **Re-run jobs**: the re-run gets the same version.

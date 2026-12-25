@@ -38,8 +38,7 @@ Every file in `App_Data/secrets` below the site is a setting: its name is the ke
 are the value. IIS never serves `App_Data`. Keep the originals in a folder of your own:
 
 ```powershell
-dotnet publish Source/Versioneer.Cli -c Release -r win-x64 -p:PublishAot=false -o artifacts/publish/vnr
-Set-Alias vnr (Resolve-Path artifacts/publish/vnr/vnr.exe)
+dotnet tool update Versioneer.Tool -g --version 0.1.*   # needs the .NET SDK 10 or later
 $keys = New-Item -ItemType Directory -Force "$HOME/versioneer-keys"
 vnr key generate --out "$keys/signing"
 vnr key generate --out "$keys/admin"

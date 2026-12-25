@@ -177,6 +177,10 @@ steps:
     run: vnr complete --version "${{ steps.version.outputs.version }}" --publish-outcome "${{ job.status }}"
 ```
 
+**On a Windows runner, put a format in extra quotes:** `-o '">|version={Version}{NL}"'`. The native tool starts through
+`vnr.cmd` there, and Windows reads an unquoted `>|` as a redirect (`| was unexpected at this time.`). The examples here
+are for Linux and macOS runners, where the extra quotes must be left out.
+
 **The stage.** This replaces `spt stage-build` in spt workflows: same stages and output formats, and `spt push` stays.
 Without a stage file, `vnr prepare` and `vnr conclude` match the git ref against the stages in `versioneer.yml`: the
 CI system's ref, else git's current branch, or the ref given with `-r`/`--ref`. A stage's `match` fills in the

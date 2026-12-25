@@ -45,11 +45,10 @@ $env:VERSIONEER_IMAGE = "ghcr.io/sundews/versioneer:sha-$(git rev-parse --short=
 
 ## 2. Create the keys
 
-`vnr` isn't on NuGet yet; build it from the checkout. Keep the keys in a folder outside every repository:
+Install `vnr` from nuget.org with the .NET SDK 10 or later. Keep the keys in a folder outside every repository:
 
 ```powershell
-dotnet publish Source/Versioneer.Cli -c Release -r win-x64 -p:PublishAot=false -o artifacts/publish/vnr
-Set-Alias vnr (Resolve-Path artifacts/publish/vnr/vnr.exe)
+dotnet tool update Versioneer.Tool -g --version 0.1.*
 $keys = New-Item -ItemType Directory -Force "$HOME/versioneer-keys"
 vnr key generate --out "$keys/signing"
 vnr key generate --out "$keys/admin"
@@ -59,7 +58,7 @@ $env:VERSIONEER_ADMIN_PUBLIC_KEY = Get-Content "$keys/admin.pub" -Raw
 $env:VERSIONEER_SQL_PASSWORD = Get-Content "$keys/sql-password.txt" -Raw
 ```
 
-In a new terminal, set the alias, `$keys` and the variables again, but don't generate the keys and the password again.
+In a new terminal, set `$keys` and the variables again, but don't generate the keys and the password again.
 
 The server signs its access tokens with `signing.pem`. `admin.pem` stays with you: it signs your admin commands, and
 the server only gets its public half. The password is the database's; only the server uses it. Back up the folder.
