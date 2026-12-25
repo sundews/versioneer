@@ -59,10 +59,10 @@ function Wait-Package([string[]] $Ids) {
     while ($true) {
         $missing = @($missing | Where-Object {
             $id = $_.ToLowerInvariant()
-            $url = "$Content/$id/$($Version.ToLowerInvariant())/$id.nuspec"
-            # A network error counts as missing: it is asked again.
-            $status = try { (Invoke-WebRequest $url -Method Head -SkipHttpErrorCheck -TimeoutSec 30).StatusCode } catch { 0 }
-            $status -ne 200
+            # The list of versions, which NuGet installs by: it can follow the package itself by minutes. A network error
+            # and a package without a list count as missing: they are asked again.
+            $versions = try { (Invoke-RestMethod "$Content/$id/index.json" -TimeoutSec 30).versions } catch { @() }
+            $versions -notcontains $Version
         })
         if (-not $missing) { break }
         if ($clock.Elapsed.TotalMinutes -ge $TimeoutMinutes) {
