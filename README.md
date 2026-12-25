@@ -8,7 +8,7 @@ log.
 
 Status: Phases 0–4 and 6 are done, and so are steps 1 to 4 of the tag store: `vnr` numbers from git (ADR 0024), the
 server keeps only the lease (ADR 0025), and SPP and spt read the pending markers. Phase 5's feeds were built and are
-removed again. Next is step 5: the first repositories switch their pipelines. CI jobs authenticate with their OIDC token, no secrets (trusted publishing), and there is
+removed again. Step 5 is under way: the first repositories switch their pipelines. CI jobs authenticate with their OIDC token, no secrets (trusted publishing), and there is
 a container image with compose and Azure and Fly.io templates ([self-hosting](Documentation/self-hosting.md)). See the
 [implementation plan](Documentation/implementation-plan.md) and the
 [architecture decision records](Documentation/adr/README.md).
@@ -30,7 +30,7 @@ templates ([self-hosting](Documentation/self-hosting.md)) and Unraid templates (
 | `Versioneer.Development.Testing` | Shared test support, and the test cases shared with Sundew.Packaging in `Spec/` ([README](Source/Versioneer.Development.Testing/Spec/README.md)) |
 | `Versioneer.Development.SppVectorGenerator` | Generates `Spec/test-vectors.json` from SPP's code. Not in the solution, since it needs a Sundew.Packaging checkout. |
 | `Versioneer.Development.AotSpike` | Phase 0 check of candidate libraries under Native AOT ([results](Source/Versioneer.Development.AotSpike/README.md)) |
-| `Build/` | StyleCop settings, and `Test-AotSmoke.ps1`, which runs the published (Native AOT) server, or the container image with `-Image`, and `vnr` end to end on a scratch database |
+| `Build/` | StyleCop settings, the scripts CI packs, checks and publishes with, and `Test-AotSmoke.ps1`, which runs the published (Native AOT) server, or the container image with `-Image`, and `vnr` end to end on a scratch database |
 
 ## Build and test
 
@@ -125,7 +125,14 @@ be left out (a key is generated at start-up).
 
 ## Use `vnr` in CI
 
-Add a `versioneer.yml` to the repository (plan §10.1):
+Install `vnr` from nuget.org, with the .NET SDK 10 or later (11 on platforms without a native package, such as Windows on
+Arm64). While the major version is 0, a minor version may change the command line, so stay on a line:
+
+```powershell
+dotnet tool update Versioneer.Tool -g --version 0.1.*
+```
+
+Then add a `versioneer.yml` to the repository (plan §10.1):
 
 ```yaml
 server: https://versioneer.example.com
@@ -156,6 +163,7 @@ defaults: { run: { shell: pwsh } }   # in bash, write $GITHUB_OUTPUT instead of 
 steps:
   - uses: actions/checkout@v7
     with: { ref: '${{ github.sha }}', fetch-depth: 0 } # by commit: a tag that started the build may be gone in a re-run
+  - run: dotnet tool update Versioneer.Tool -g --version 0.1.*
   - name: Prepare
     id: prepare
     run: vnr prepare -o ">|lease={Lease}{NL}" --output-file $env:GITHUB_OUTPUT
@@ -320,6 +328,7 @@ defaults: { run: { shell: pwsh } }   # in bash, write $GITHUB_OUTPUT instead of 
 steps:
   - uses: actions/checkout@v7
     with: { ref: '${{ github.sha }}', fetch-depth: 0 } # by commit: a tag that started the build may be gone in a re-run
+  - run: dotnet tool update Versioneer.Tool -g --version 0.1.*
   - name: Stage
     id: stage
     run: >

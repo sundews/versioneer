@@ -29,12 +29,13 @@ deployed, and that is a separate decision from releasing.
 2. **Versioneer versions itself**, as the package `nuget/Versioneer.Tool`, with the `vnr` of the commit that is built.
    A release takes its lease from https://versioneer.net. A prerelease doesn't call the server, so `=> publish`
    repairs a broken one.
-3. **A release is the image on GHCR** (tagged with the version and `latest`) **and the tag `v.X`.** When a job fails
+3. **A release is the image on GHCR** (tagged with the version and `latest`) **and the tag `v.X`**, and since ADR 0029
+   `vnr` on nuget.org. When a job fails
    before the image is published, the reserved version is given back, and **Re-run all jobs** gets a new one (**Re-run
    failed jobs** stops with a message that says so); when publishing fails, re-running the failed jobs publishes the
    same version. `latest` only moves to a higher version.
-4. **Deploying is the last job**, after every test of the server, and for a release after the tag. (The `vnr` packages
-   aren't waited for: a release doesn't publish them.) `Source/Build/Deploy-Ftp.ps1` uploads over FTP with TLS and a
+4. **Deploying is the last job**, after every test of the server, and for a release after the tag. (A
+   prerelease doesn't wait for the `vnr` packages, ADR 0029.) `Source/Build/Deploy-Ftp.ps1` uploads over FTP with TLS and a
    checked certificate, only the files that changed since the last deployment, whose hashes it keeps in
    `App_Data/deployed.json`. The rest of `App_Data`, with the site's settings and keys, isn't touched.
    `app_offline.htm` stops the server while files change; `vnr` waits for it. The job then checks that the site runs the
@@ -52,6 +53,5 @@ deployed, and that is a separate decision from releasing.
 ## Choices not yet confirmed by Kim
 
 - The first release is 0.1.0.
-- The `vnr` packages stay build artifacts for now: nothing is pushed to nuget.org.
 - A prerelease publishes no image; a manual run of the workflow still can.
 - `release/*` branches don't release by themselves, as they do in the other repositories; the tag works on them.

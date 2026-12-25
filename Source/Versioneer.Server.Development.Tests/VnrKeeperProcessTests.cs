@@ -128,7 +128,9 @@ public sealed class VnrKeeperProcessTests : IDisposable
 
     private static async Task WaitForAsync(Func<bool> condition)
     {
-        for (var i = 0; i < 500 && !condition(); i++)
+        // A busy CI runner can take many seconds to start the process.
+        var clock = Stopwatch.StartNew();
+        while (clock.Elapsed < TimeSpan.FromSeconds(60) && !condition())
         {
             await Task.Delay(20);
         }

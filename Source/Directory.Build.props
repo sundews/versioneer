@@ -13,6 +13,8 @@
     <Copyright>Kim Hugener-Ohlsen</Copyright>
     <Product>Versioneer</Product>
     <RepositoryType>git</RepositoryType>
+    <RepositoryUrl>https://github.com/sundews/versioneer</RepositoryUrl>
+    <PackageProjectUrl>https://github.com/sundews/versioneer</PackageProjectUrl>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <PackageRequireLicenseAcceptance>false</PackageRequireLicenseAcceptance>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>

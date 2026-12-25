@@ -9,18 +9,29 @@
 
   <!--
     A dotnet tool with Native AOT packages per RID (.NET SDK 10+). Each RID package is built on its own OS with
-    'dotnet pack -r <rid>'; 'any' is the framework-dependent fallback ('dotnet pack -r any -p:PublishAot=false'), and
-    a plain 'dotnet pack' makes the pointer package users install. CI builds them all (.github/workflows/dotnet.yml).
+    'dotnet pack -r <rid>', the Linux ones with Source/Build/pack-vnr-linux.sh; 'any' is the framework-dependent
+    fallback ('dotnet pack -r any -p:PublishAot=false'), and a plain 'dotnet pack' makes the pointer package users
+    install. CI builds and publishes them all (.github/workflows/dotnet.yml). linux-musl-* must be here: on Alpine NuGet
+    would otherwise take linux-*, which can't start there.
   -->
   <PropertyGroup>
     <IsPackable>true</IsPackable>
     <PackAsTool>true</PackAsTool>
     <ToolCommandName>vnr</ToolCommandName>
     <PackageId>Versioneer.Tool</PackageId>
-    <ToolPackageRuntimeIdentifiers>win-x64;linux-x64;linux-arm64;osx-arm64;any</ToolPackageRuntimeIdentifiers>
+    <ToolPackageRuntimeIdentifiers>win-x64;linux-x64;linux-arm64;linux-musl-x64;linux-musl-arm64;osx-arm64;any</ToolPackageRuntimeIdentifiers>
     <Description>vnr, the Versioneer client: numbers a package build from the repository's release tags and pending markers, under a Versioneer lease for stable versions, and writes the version into manifests and CI outputs.</Description>
     <PackageTags>versioning;ci;nuget;cargo;npm</PackageTags>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <!-- Debug symbols and API documentation would be most of the package. -->
+    <CopyOutputSymbolsToPublishDirectory>false</CopyOutputSymbolsToPublishDirectory>
+    <PublishDocumentationFiles>false</PublishDocumentationFiles>
+    <AllowedReferenceRelatedFileExtensions>none</AllowedReferenceRelatedFileExtensions>
   </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="README.md" Pack="true" PackagePath="\" />
+  </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="Sundew.CommandLine" />

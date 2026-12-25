@@ -29,7 +29,8 @@
 | [0025](0025-server-keeps-only-the-lease.md) | The server keeps only the lease | Accepted (step 3, the server shrink) |
 | [0026](0026-azure-sql-beside-postgresql.md) | Azure SQL Database and SQL Server beside PostgreSQL | Accepted; not run on Azure yet |
 | [0027](0027-web-hosts-with-iis.md) | Windows web hosts with IIS, and a database that stays small | Accepted; runs at https://versioneer.net |
-| [0028](0028-releasing-and-deploying.md) | Releasing and deploying Versioneer from GitHub | Accepted |
+| [0028](0028-releasing-and-deploying.md) | Releasing and deploying Versioneer from GitHub | Accepted; what a release publishes extended by 0029 |
+| [0029](0029-vnr-on-nuget-org.md) | `vnr` on nuget.org | Accepted |
 
 Each record has a context, a decision and its consequences. A decision is changed by a new record that supersedes the
 old one, not by editing it.

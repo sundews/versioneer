@@ -20,16 +20,16 @@ concurrency:
   group: ${{ startsWith(github.ref, 'refs/tags/') && github.ref || github.run_id }}
 
 # What a build does is decided by the last commit message on main, or by a tag of the same name (ADR 0028):
-#   => release                   releases a stable version, the next patch: the image, and the release tag v.X
+#   => release                   releases a stable version, the next patch: the image, vnr on nuget.org and the tag v.X
 #   => release minor             the same with that bump: patch, minor or major
 #   => publish                   deploys a prerelease to https://versioneer.net
 #   => release minor + publish   releases a stable version and deploys it
-# Any other build on main is a prerelease that goes nowhere.
+# Every other build on main is a prerelease. Prereleases put vnr on nuget.org too (ADR 0029).
 #
 # Builds, tests (including the PostgreSQL tests), publishes the server and vnr with Native AOT and smoke-tests them,
-# packs the vnr dotnet tool for each RID, builds and smoke-tests the server image for amd64 and arm64, and checks the
-# deployment templates. The image is pushed to GHCR (with an SBOM, provenance and a cosign signature) only for a
-# release or a manual run; the tool packages are build artifacts.
+# packs the vnr dotnet tool for each RID and installs it, builds and smoke-tests the server image for amd64 and arm64,
+# and checks the deployment templates. The image is pushed to GHCR (with an SBOM, provenance and a cosign signature)
+# only for a release or a manual run.
 env:
   IMAGE: ghcr.io/${{ github.repository }}
 
@@ -42,6 +42,7 @@ jobs:
       contents: write
       id-token: write
     outputs:
+      stage: ${{ steps.plan.outputs.stage }}
       release: ${{ steps.plan.outputs.release }}
       publish: ${{ steps.plan.outputs.publish }}
       version: ${{ steps.version.outputs.version }}
@@ -169,7 +170,8 @@ jobs:
         path: artifacts/packages/*.nupkg
 
   vnr:
-    # Native AOT can't cross-compile between operating systems, so each RID package is built on its own OS (plan §12).
+    # Native AOT can't cross-compile between operating systems, so each RID package is built on its own OS (plan §12). The
+    # Linux ones are built in containers, for older distributions and for Alpine (ADR 0029).
     name: vnr ${{ matrix.rid }}
     strategy:
       fail-fast: false
@@ -177,7 +179,9 @@ jobs:
         include:
           - { os: windows-latest, rid: win-x64 }
           - { os: ubuntu-latest, rid: linux-x64 }
-          - { os: ubuntu-24.04-arm, rid: linux-arm64 }
+          - { os: ubuntu-latest, rid: linux-arm64 }
+          - { os: ubuntu-latest, rid: linux-musl-x64 }
+          - { os: ubuntu-latest, rid: linux-musl-arm64 }
           - { os: macos-latest, rid: osx-arm64 }
     needs: version
     runs-on: ${{ matrix.os }}
@@ -196,21 +200,58 @@ jobs:
         dotnet-version: |
             11.x.x
     - name: Pack the vnr tool for ${{ matrix.rid }}
+      if: runner.os != 'Linux'
       run: dotnet pack ./Source/Versioneer.Cli -r ${{ matrix.rid }} -c Release -o artifacts/packages -p:"ContinuousIntegrationBuild=true"
-    - name: Check that the binary runs
-      shell: pwsh
+    - name: Check that the packed binary runs
+      # vnr-check does it for the other platforms. Here for macOS, whose runners can be short.
+      if: runner.os == 'macOS'
       run: |
-        dotnet publish ./Source/Versioneer.Cli -r ${{ matrix.rid }} -c Release -o artifacts/publish/vnr -p:"ContinuousIntegrationBuild=true"
-        $vnr = Join-Path artifacts/publish/vnr ($IsWindows ? 'vnr.exe' : 'vnr')
-        & $vnr --version
-        if ($LASTEXITCODE -ne 0) { throw "vnr --version failed: $LASTEXITCODE" }
-        & $vnr key generate --out smoke
-        if ($LASTEXITCODE -ne 0 -or -not (Test-Path smoke.pem)) { throw 'vnr key generate failed.' }
+        unzip -q artifacts/packages/*.nupkg -d package
+        chmod +x package/tools/any/${{ matrix.rid }}/vnr
+        package/tools/any/${{ matrix.rid }}/vnr --version
+        package/tools/any/${{ matrix.rid }}/vnr key generate --out smoke
+    - name: Pack the vnr tool for ${{ matrix.rid }} in a container
+      if: runner.os == 'Linux'
+      run: bash ./Source/Build/pack-vnr-linux.sh ${{ matrix.rid }} artifacts/packages -p:ContinuousIntegrationBuild=true
     - name: Upload the vnr tool package
       uses: actions/upload-artifact@v4
       with:
         name: vnr-packages-${{ matrix.rid }}
         path: artifacts/packages/*.nupkg
+
+  vnr-check:
+    # Installs the tool from the packages of all jobs, on Linux also in containers. The vnr job checks macOS.
+    name: Install vnr on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, ubuntu-24.04-arm]
+    needs: [version, build, vnr]
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v7
+      with:
+        ref: ${{ github.sha }}
+    - name: Setup .NET
+      uses: actions/setup-dotnet@v6
+      with:
+        dotnet-version: |
+            11.x.x
+    - name: Download the packages
+      uses: actions/download-artifact@v4
+      with:
+        path: artifacts/packages
+        pattern: vnr-packages-*
+        merge-multiple: true
+    - name: Check that all packages are there
+      shell: pwsh
+      run: ./Source/Build/Push-Packages.ps1 -Folder artifacts/packages -Version '${{ needs.version.outputs.version }}' -DryRun
+    - name: Install and run vnr
+      shell: pwsh
+      run: ./Source/Build/Test-VnrTool.ps1 -Folder artifacts/packages -Version '${{ needs.version.outputs.version }}' -Containers:$IsLinux
 
   image:
     # Built on each architecture's own runner: Native AOT doesn't cross-compile (plan §12).
@@ -341,11 +382,42 @@ jobs:
         path: ${{ runner.temp }}/digests/*
         retention-days: 7
 
-  image-publish:
-    # Joins the two architectures into one multi-arch image and signs it (keyless, with the workflow's OIDC identity).
-    name: Publish the image
-    # Not vnr: a release publishes none of its packages, and GitHub can be short of macOS runners.
-    needs: [version, build, image, templates]
+  prerelease-publish:
+    # A job of its own, so that deploying doesn't wait for it: GitHub can be short of macOS runners.
+    name: Publish the prerelease
+    needs: [version, build, vnr, vnr-check, image]
+    if: needs.version.outputs.stage == 'ci'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v7
+      with:
+        ref: ${{ github.sha }}
+    - name: Download the packages
+      uses: actions/download-artifact@v4
+      with:
+        path: artifacts/packages
+        pattern: vnr-packages-*
+        merge-multiple: true
+    - name: NuGet login
+      uses: NuGet/login@v1
+      id: nuget-login
+      with:
+        user: ${{ secrets.NUGET_USER }}
+    - name: Push vnr to nuget.org
+      shell: pwsh
+      env:
+        NUGET_API_KEY: ${{ steps.nuget-login.outputs.NUGET_API_KEY }}
+      run: ./Source/Build/Push-Packages.ps1 -Folder artifacts/packages -Version '${{ needs.version.outputs.version }}'
+
+  publish:
+    # A release: vnr on nuget.org, and the image. The image joins the two architectures into one multi-arch image and is
+    # signed (keyless, with the workflow's OIDC identity). A manual run publishes only the image here.
+    name: Publish
+    needs: [version, build, vnr, vnr-check, image, templates]
     if: (github.event_name == 'workflow_dispatch' && inputs.publish-image) || needs.version.outputs.release == 'true'
     runs-on: ubuntu-latest
     permissions:
@@ -358,16 +430,34 @@ jobs:
     steps:
     - name: Check the reserved version
       # When a job failed, complete gave the version back; re-running only the failed jobs must not publish it then.
-      id: reservation
       if: needs.version.outputs.release == 'true'
       run: |
-        refs=$(git ls-remote "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "refs/versioneer/pending/v.$VERSION" "refs/tags/v.$VERSION")
-        if [ -z "$refs" ] || { [ -n "$MARKER_ID" ] && ! grep -q "^$MARKER_ID" <<< "$refs" && ! grep -q "refs/tags/" <<< "$refs"; }; then
+        # This run's marker, or the tag when the version is published already: on this commit, since after a version was
+        # given back another run may have released it.
+        refs=$(git ls-remote "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "refs/versioneer/pending/v.$VERSION" "refs/tags/v.$VERSION" "refs/tags/v.$VERSION^{}")
+        if ! grep -q "^$MARKER_ID.*refs/versioneer/pending/" <<< "$refs" && ! grep -q "^$GITHUB_SHA.*refs/tags/" <<< "$refs"; then
           echo "::error::The version $VERSION was given back after a job failed. Use 'Re-run all jobs' instead of 'Re-run failed jobs'."
           exit 1
         fi
-        highest=$( { git ls-remote --refs "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" 'refs/tags/v.*' | sed 's|.*refs/tags/v\.||'; echo "$VERSION"; } | sort -V | tail -n 1)
-        echo "latest=$([ "$highest" = "$VERSION" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+    - name: Checkout
+      if: needs.version.outputs.release == 'true'
+      uses: actions/checkout@v7
+      with:
+        ref: ${{ github.sha }}
+    - name: Download the packages
+      if: needs.version.outputs.release == 'true'
+      uses: actions/download-artifact@v4
+      with:
+        path: artifacts/packages
+        pattern: vnr-packages-*
+        merge-multiple: true
+    - name: NuGet login
+      # Before anything is published, so that a missing policy leaves nothing half done. The key lasts an hour.
+      if: needs.version.outputs.release == 'true'
+      uses: NuGet/login@v1
+      id: nuget-login
+      with:
+        user: ${{ secrets.NUGET_USER }}
     - name: Download the digests
       uses: actions/download-artifact@v4
       with:
@@ -387,11 +477,11 @@ jobs:
       uses: docker/metadata-action@v5
       with:
         images: ${{ env.IMAGE }}
+        flavor: latest=false
         tags: |
           type=sha
           type=ref,event=branch
           type=raw,value=${{ needs.version.outputs.version }}
-          type=raw,value=latest,enable=${{ steps.reservation.outputs.latest == 'true' }}
     - name: Create the multi-arch image
       working-directory: ${{ runner.temp }}/digests
       run: |
@@ -404,12 +494,27 @@ jobs:
         digest=$(docker buildx imagetools inspect "${{ env.IMAGE }}:sha-${GITHUB_SHA::7}" --format '{{json .Manifest}}' | jq -r .digest)
         cosign sign --yes "${{ env.IMAGE }}@${digest}"
         echo "Published ${{ env.IMAGE }}@${digest}" >> "$GITHUB_STEP_SUMMARY"
+    - name: Push vnr to nuget.org
+      if: needs.version.outputs.release == 'true'
+      shell: pwsh
+      env:
+        NUGET_API_KEY: ${{ steps.nuget-login.outputs.NUGET_API_KEY }}
+      run: ./Source/Build/Push-Packages.ps1 -Folder artifacts/packages -Version '${{ needs.version.outputs.version }}'
+
+    - name: Move latest
+      # Last, just before the tag: a higher version may have been released while this one waited for nuget.org.
+      if: needs.version.outputs.release == 'true'
+      run: |
+        highest=$( { git ls-remote --refs origin 'refs/tags/v.*' | sed 's|.*refs/tags/v\.||'; echo "$VERSION"; } | sort -V | tail -n 1)
+        if [ "$highest" = "$VERSION" ]; then
+          docker buildx imagetools create -t "$IMAGE:latest" "$IMAGE:$VERSION"
+        fi
 
   complete:
     # Turns the reserved version into the release tag, or gives it back when nothing was published. After a failed
     # publish the reservation stays: re-run the failed jobs, and they publish the same version.
     name: Complete the release
-    needs: [version, build, image, templates, image-publish]
+    needs: [version, build, vnr, vnr-check, image, templates, publish]
     if: always() && needs.version.outputs.release == 'true' && needs.version.outputs.version != ''
     runs-on: ubuntu-latest
     permissions:
@@ -429,16 +534,14 @@ jobs:
       run: |
         chmod +x "$RUNNER_TEMP/vnr/vnr"
         "$RUNNER_TEMP/vnr/vnr" complete --version "${{ needs.version.outputs.version }}" --marker "${{ needs.version.outputs.markerId }}" \
-          --publish-outcome "${{ needs.image-publish.result }}"
+          --publish-outcome "${{ needs.publish.result }}"
 
   deploy:
-    # Uploads the site to the web host that runs https://versioneer.net (Documentation/iis.md). A release is tagged first.
+    # Uploads the site to the web host that runs https://versioneer.net (Documentation/iis.md). A prerelease doesn't wait
+    # for the vnr packages: a job waits for everything it needs, also when that is skipped, so a release has its own job.
     name: Deploy
-    needs: [version, build, image, templates, image-publish, complete]
-    if: >-
-      !cancelled() && needs.version.outputs.publish == 'true'
-      && needs.build.result == 'success' && needs.image.result == 'success' && needs.templates.result == 'success'
-      && (needs.version.outputs.release != 'true' || (needs.image-publish.result == 'success' && needs.complete.result == 'success'))
+    needs: [version, build, image, templates]
+    if: needs.version.outputs.publish == 'true' && needs.version.outputs.release != 'true'
     runs-on: windows-latest
     permissions:
       contents: read
@@ -447,7 +550,7 @@ jobs:
       url: https://versioneer.net/v1/info
     concurrency:
       group: deploy
-    steps:
+    steps: &deploy-steps
     - name: Checkout
       uses: actions/checkout@v7
       with:
@@ -472,6 +575,21 @@ jobs:
         -Url https://versioneer.net -Version $env:SITE_VERSION -SkipIfNewerThan $env:NOT_BEFORE
     - name: Summary
       run: Add-Content $env:GITHUB_STEP_SUMMARY "https://versioneer.net runs $((Invoke-RestMethod https://versioneer.net/v1/info -TimeoutSec 60).version)"
+
+  deploy-release:
+    # The same for a release, after it is published and tagged.
+    name: Deploy the release
+    needs: [version, build, image, templates, publish, complete]
+    if: needs.version.outputs.publish == 'true' && needs.version.outputs.release == 'true'
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    environment:
+      name: versioneer.net
+      url: https://versioneer.net/v1/info
+    concurrency:
+      group: deploy
+    steps: *deploy-steps
 
   templates:
     name: Deployment templates

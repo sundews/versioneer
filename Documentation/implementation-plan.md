@@ -912,7 +912,7 @@ are gone from the code.
 - [x] ~~spt `--versioneer` and `--bump-*` options~~: dropped; `vnr` gives spt workflows the version (ADR 0014).
 - [x] Native AOT binaries + `dotnet tool` package: AOT packages for `win-x64`, `linux-x64`, `linux-arm64`, `osx-arm64`
       and an `any` fallback, built in CI as artifacts; `Source/Build/Test-AotSmoke.ps1` runs the AOT server and `vnr`
-      end to end in CI. Not pushed to a feed yet; the package ID is `Versioneer.Tool` **(decided)**.
+      end to end in CI. On nuget.org since ADR 0029; the package ID is `Versioneer.Tool` **(decided)**.
 
 ### Phase 4: OIDC trusted publishing (≈1–2 weeks)
 - [x] Token-exchange grant (RFC 8693, ADR 0014): issuer config, JWKS caching, claim mappings for `github`, `gitlab`,
@@ -999,14 +999,10 @@ are gone from the code.
       release tag for a version published outside the pipeline) and `prune` (pending markers no run will complete, by
       what a NuGet v3 feed has; a dry run without `--apply`). Tried on GitHub and nuget.org with a native `vnr`.
 - [ ] **Step 5: switch the Sundew pipelines** to §14, the first real users (Phase 4's last item). Needs a running
-      instance (Phase 6's templates deployed, or Phase 8) and `Versioneer.Tool` on a feed. Before that package is
-      published, look at Linux: its `linux-x64` build needs the glibc of the machine that linked it (`ubuntu-latest`),
-      and NuGet's RID graph prefers it over the `any` package on Alpine, where it can't start. Add `linux-musl-*`
-      packages and link against an older glibc, or document what is supported.
-      The first one is Sundew.Reactive (one package no other Sundew repository uses). A draft is on its local branch
-      `versioneer-pipeline` (2026-12-20, not pushed): `main` stays a prerelease stage, `=> release` and the `release` tag
-      release, `sva` gives the bump, and `vnr` is built from source until its package is published. Its steps ran locally
-      on Linux with a local server, a bare remote and a faked publish; it has not run on GitHub.
+      instance (https://versioneer.net, ADR 0027) and `Versioneer.Tool` on a feed (nuget.org, ADR 0029).
+      The first one is Sundew.Reactive (one package no other Sundew repository uses), which releases with Versioneer
+      since 2026-12-26: `main` stays a prerelease stage, `=> release` and the `release` tag release, and `sva` gives the
+      bump.
 - [ ] Later: other git hosts behind `IRepositoryHistory` and `IReleaseStore`; several units per repository (tags
       `<Unit>/v.X`, `SppReleaseUnit`); rulesets on tags and `refs/versioneer/*`
       on GitHub (the rest is tested there, ADR 0024 "Tested on GitHub").
