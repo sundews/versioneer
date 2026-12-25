@@ -118,7 +118,8 @@ critical section, and the bump applies to exactly the A that was analysed.
      writes it, so `{BaseCommit}` isn't empty there; an empty `{BaseCommit}` no longer means a prerelease.)
    - A stable stage needs a full clone (a shallow one fails before a lease is taken). `vnr` takes the lease, polls
      every 2 s and logs its place in line when it changes. Ctrl-C or SIGTERM (`PosixSignalRegistration`) while waiting
-     releases it and exits non-zero.
+     releases it and exits non-zero. (Seen on GitHub: a cancelled run signals only the step's shell, so a bash step
+     needs `exec vnr prepare`; otherwise the place in line lapses after `ExpirySeconds`.)
    - Once held, A is the highest stable version whose recorded commit is on HEAD's history (the list of releases of
      ADR 0021, all stable versions with a commit, seen or not), else the highest `--tag-pattern` tag on it, else none.
      `vnr` stores A on the lease, starts the keeper and writes `{Lease}`, `{BaseVersion}`, `{BaseCommit}`,

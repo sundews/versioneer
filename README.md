@@ -254,8 +254,10 @@ the right to push `refs/tags/` and the marker prefix; a host that hides the mark
   A, below), `{Stage}`, `{IsStable}`, `{Package}`, `{PackageId}`, `{Ecosystem}`, `{DQ}` and `{NL}` with `-o`; without formats it
   prints the lease. `--lease-time` (default `15m`, the server caps it at an hour) is how long the build may hold the
   lease. Ctrl-C or SIGTERM while waiting releases the
-  place in line, and any failure after the lease was taken releases the lease. On a **prerelease** stage it takes no
-  lease (`none`) and fetches nothing: the base fields come from one `git ls-remote` merged with the local refs, or the
+  place in line, and any failure after the lease was taken releases the lease. GitHub Actions signals only the step's
+  shell when a run is cancelled, so in a bash step write `exec vnr prepare`: `vnr` then takes the shell's place
+  and gets the signal. Without `exec` a cancelled run keeps its place in line until it lapses, 2 minutes later.
+  On a **prerelease** stage it takes no lease (`none`) and fetches nothing: the base fields come from one `git ls-remote` merged with the local refs, or the
   local refs only with `--offline` or when `ls-remote` fails (with a warning). In a shallow clone a prerelease's A is
   the highest release on any history, with a log line; a prerelease on a hotfix branch still needs the full history.
 - The **lease keeper** (`vnr lease keep`, started by `vnr prepare` in the background, holding none of the step's
