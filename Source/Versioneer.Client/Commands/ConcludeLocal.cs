@@ -75,6 +75,7 @@ internal static class ConcludeLocal
         // A forced stable version is reserved as given, as vnr record did (ADR 0020): no bump, analysis or base is read,
         // and the outputs and the marker carry the bump none.
         DetectedBump? bump = null;
+        string? analyzedBase = null;
         NuGetVersion? configuredBase = null;
         if (held != null && Builds.OptionValue(options.ForceVersion) is { } forceVersion)
         {
@@ -82,13 +83,13 @@ internal static class ConcludeLocal
         }
         else
         {
-            bump = await BumpAsync(session, options, scheme, stage, held != null, cancellationToken).ConfigureAwait(false);
+            (bump, analyzedBase) = await BumpAsync(session, options, scheme, stage, held != null, cancellationToken).ConfigureAwait(false);
             configuredBase = scheme.Kind == SchemeKind.Calendar ? null : ParseBase(Builds.Base(session, options.Base));
         }
 
         // Before a version is reserved: a manifest that can't be written would leave the version's marker behind.
         Builds.CheckManifests(session, options.Write);
-        var numbering = new Numbering(session, options, stage, package, scheme, ecosystem, step, hotfixOption, run, releases, bump, configuredBase);
+        var numbering = new Numbering(session, options, stage, package, scheme, ecosystem, step, hotfixOption, run, releases, bump, analyzedBase, configuredBase);
         return held is { } heldLease
             ? await numbering.StableAsync(heldLease, commit, commitSource, cancellationToken).ConfigureAwait(false)
             : await numbering.PrereleaseAsync(commit, commitSource, cancellationToken).ConfigureAwait(false);
@@ -97,20 +98,22 @@ internal static class ConcludeLocal
     /// <summary>
     /// Reads the bump of an sva result file (<c>--analysis</c>, choice C6): a missing file is no bump, <c>bump</c>
     /// <c>null</c> or <c>none</c> is none, and a bump beyond sva's <c>--max-bump</c> (<c>bumpAllowed: false</c>) is refused.
+    /// A stable build is also refused when sva couldn't compare a public API, since its bump may be too low then.
     /// </summary>
     /// <param name="path">The file's full path.</param>
     /// <param name="displayPath">The path for messages.</param>
+    /// <param name="stable">Whether a stable version is numbered.</param>
     /// <param name="log">Logs.</param>
     /// <param name="cancellationToken">The cancellation token.</param>
-    /// <returns>The bump, or <c>null</c> for none.</returns>
-    /// <exception cref="FormatException">The file isn't an sva result, or its bump isn't allowed.</exception>
-    internal static async Task<DetectedBump?> ReadAnalysisAsync(string path, string displayPath, Action<string> log, CancellationToken cancellationToken)
+    /// <returns>The bump, or <c>null</c> for none, and the commit sva compared with, or <c>null</c> when it isn't known.</returns>
+    /// <exception cref="FormatException">The file isn't an sva result, its bump isn't allowed, or it isn't sure enough for a stable version.</exception>
+    internal static async Task<(DetectedBump? Bump, string? BaseCommit)> ReadAnalysisAsync(string path, string displayPath, bool stable, Action<string> log, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(log);
         if (!File.Exists(path))
         {
             log($"No analysis result at {displayPath}: no bump.");
-            return null;
+            return (null, null);
         }
 
         AnalysisResult? result;
@@ -124,10 +127,16 @@ internal static class ConcludeLocal
             throw new FormatException($"The analysis result {displayPath} isn't an sva result file: {exception.Message}", exception);
         }
 
+        var baseCommit = result?.Base?.Commit;
         var bump = result?.Bump?.Trim().ToLowerInvariant();
+        if (stable && bump != "major")
+        {
+            RequireComparedApi(result, displayPath);
+        }
+
         if (bump is null or "" or "none")
         {
-            return null;
+            return (null, baseCommit);
         }
 
         if (bump is not ("patch" or "minor" or "major"))
@@ -140,7 +149,22 @@ internal static class ConcludeLocal
             throw new FormatException($"The analysis' bump {bump} exceeds its --max-bump ({displayPath} says bumpAllowed: false): the change needs a bigger version step than the build allows. Raise --max-bump of sva, or undo the change.");
         }
 
-        return new DetectedBump(bump, $"the analysis {displayPath}");
+        return (new DetectedBump(bump, $"the analysis {displayPath}"), baseCommit);
+    }
+
+    /// <summary>
+    /// Refuses a result with a package whose public API sva couldn't compare: it only warns (SVA1003) and takes the
+    /// changed declarations to leave the API as it is, so a breaking change would be released as a patch.
+    /// </summary>
+    private static void RequireComparedApi(AnalysisResult? result, string displayPath)
+    {
+        if (result?.Packages?.FirstOrDefault(x => x is { ApiCompared: false } && (!string.IsNullOrWhiteSpace(x.ApiNote) || x.ChangedDeclarations is { Count: > 0 })) is not { } package)
+        {
+            return;
+        }
+
+        var reason = string.IsNullOrWhiteSpace(package.ApiNote) ? $"changed declarations: {string.Join(", ", package.ChangedDeclarations!)}" : package.ApiNote.Trim();
+        throw new FormatException($"The analysis couldn't compare the public API of {package.Id} (ApiNotCompared, {displayPath}), so its bump may be too low for a stable version: {reason}. Fix what stops the comparison, or give the version with --force-version.");
     }
 
     /// <summary>Logs that a stable version is forced, and which options it makes ignored.</summary>
@@ -162,9 +186,10 @@ internal static class ConcludeLocal
     }
 
     /// <summary>Detects the bump and applies the scheme's rules to it.</summary>
-    private static async Task<DetectedBump?> BumpAsync(Session session, ConcludeOptions options, VersioningScheme scheme, StageMatch stage, bool stable, CancellationToken cancellationToken)
+    private static async Task<(DetectedBump? Bump, string? AnalyzedBase)> BumpAsync(Session session, ConcludeOptions options, VersioningScheme scheme, StageMatch stage, bool stable, CancellationToken cancellationToken)
     {
         DetectedBump? bump;
+        string? analyzedBase = null;
         var fromAnalysis = false;
         if (Builds.OptionValue(options.Analysis) is { } analysis)
         {
@@ -173,7 +198,7 @@ internal static class ConcludeLocal
                 throw new FormatException("give --analysis or --bump, not both: --analysis reads the bump from the sva result file.");
             }
 
-            bump = await ReadAnalysisAsync(session.Context.FullPath(analysis), analysis, session.Log, cancellationToken).ConfigureAwait(false);
+            (bump, analyzedBase) = await ReadAnalysisAsync(session.Context.FullPath(analysis), analysis, stable && scheme.Kind != SchemeKind.Calendar, session.Log, cancellationToken).ConfigureAwait(false);
             fromAnalysis = true;
         }
         else
@@ -209,7 +234,7 @@ internal static class ConcludeLocal
             session.Log($"Bump: {bump.Bump}, from {bump.Source}.");
         }
 
-        return bump;
+        return (bump, analyzedBase);
     }
 
     private static DateTime AsUtc(DateTime value) => value.Kind switch
@@ -242,6 +267,7 @@ internal static class ConcludeLocal
         RunIdentity? run,
         LocalReleases releases,
         DetectedBump? bump,
+        string? analyzedBase,
         NuGetVersion? configuredBase)
     {
         private Bump Bump => bump == null ? Bump.None : Enum.Parse<Bump>(bump.Bump, true);
@@ -276,6 +302,7 @@ internal static class ConcludeLocal
             }
 
             var releaseBase = catalog.Base;
+            this.CheckAnalyzedBase(releaseBase);
             var hotfix = await this.HotfixAsync(catalog, commit, cancellationToken).ConfigureAwait(false);
             if (configuredBase != null && releaseBase != null && forceVersion == null)
             {
@@ -357,6 +384,23 @@ internal static class ConcludeLocal
 
             this.Finish(result.Version, result.Line, false, allocated: false, reused: false, lineMoved: false, result.Hotfix, null, "prerelease");
             return 0;
+        }
+
+        /// <summary>
+        /// Refuses a bump that was measured from another commit than the release base it would be applied to. The lease
+        /// keeps others from reserving a version since <c>vnr prepare</c>, but a run that freed its lease and then
+        /// failed drops its marker at any time: a build analyzed against that marker would release the failed run's
+        /// API changes with a bump that doesn't know them.
+        /// </summary>
+        private void CheckAnalyzedBase(ReleaseRef? releaseBase)
+        {
+            if (analyzedBase == null || scheme.Kind == SchemeKind.Calendar || string.Equals(analyzedBase, releaseBase?.Commit, StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+
+            var now = releaseBase == null ? "there is no release base" : $"the release base is {releaseBase.Version.ToNormalizedString()} ({ReleaseBase.Short(releaseBase.Commit ?? string.Empty)})";
+            throw new FormatException($"The analysis compared with {ReleaseBase.Short(analyzedBase)}, but {now} (ReleaseBaseChanged): another run dropped or changed its version since vnr prepare, so the bump doesn't count from this base. Re-run the job.");
         }
 
         /// <summary>Outputs the version an earlier attempt of the run reserved: nothing is pushed.</summary>

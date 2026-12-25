@@ -794,7 +794,7 @@ permissions: { contents: write, id-token: write }   # contents: the tag and mark
 defaults: { run: { shell: pwsh } }   # in bash, write $GITHUB_OUTPUT instead of $env:GITHUB_OUTPUT
 steps:
   - uses: actions/checkout@v7
-    with: { fetch-depth: 0 }          # the release base is found on HEAD's history
+    with: { ref: '${{ github.sha }}', fetch-depth: 0 }  # by commit, so a re-run works when the starting tag is gone
   - name: Stage
     id: stage
     run: >                            # the production pattern's Hotfix group marks hotfix branches (ADR 0023)

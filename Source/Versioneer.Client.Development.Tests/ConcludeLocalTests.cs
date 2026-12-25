@@ -112,6 +112,71 @@ public sealed class ConcludeLocalTests
     }
 
     [Test]
+    [Arguments("none")]
+    [Arguments("patch")]
+    [Arguments("major")]
+    public async Task A_stable_build_analyzed_against_a_marker_that_was_dropped_since_is_refused(string bump)
+    {
+        // vnr prepare found the marker 1.4.0 of a run that failed since, and sva compared with its commit.
+        File.WriteAllText(Path.Combine(this.Directory, "analysis.json"), $$$"""{"bump":"{{{bump}}}","bumpAllowed":true,"base":{"name":"x","commit":"{{{OtherCommit}}}"}}""");
+        using var server = new FakeServer();
+        var store = new FakeStore { Local = [Tag("1.3.0", BaseCommit)] };
+        var (context, output, _) = this.Context(server, store);
+        var lease = Guid.NewGuid().ToString();
+
+        var act = () => ConcludeCommand.RunAsync(context, Conclude("production.json", lease, x => x with { Analysis = "analysis.json" }), CancellationToken.None);
+
+        await act.Should().ThrowAsync<FormatException>().WithMessage("The analysis compared with 3333333, but the release base is 1.3.0 (2222222) (ReleaseBaseChanged)*Re-run the job.");
+        output.ToString().Should().BeEmpty();
+        store.Reserves.Should().BeEmpty();
+        server.Releases.Should().Equal([lease], "the next build in line needn't wait");
+    }
+
+    [Test]
+    public async Task A_stable_build_analyzed_against_its_release_base_takes_the_bump()
+    {
+        File.WriteAllText(Path.Combine(this.Directory, "analysis.json"), $$$"""{"bump":"minor","bumpAllowed":true,"base":{"name":"x","commit":"{{{BaseCommit}}}"},"packages":[{"id":"Acme.Tool","base":"project","apiCompared":true,"apiNote":null}]}""");
+        using var server = new FakeServer();
+        var store = new FakeStore { Local = [Tag("1.3.0", BaseCommit)] };
+        var (context, output, error) = this.Context(server, store);
+
+        var code = await ConcludeCommand.RunAsync(context, Conclude("production.json", Guid.NewGuid().ToString(), x => x with { Analysis = "analysis.json" }), CancellationToken.None);
+
+        code.Should().Be(0, error.ToString());
+        output.ToString().Trim().Should().Be("1.4.0");
+    }
+
+    [Test]
+    [Arguments("patch", "\"it does not compile\"", "[]", "*public API of Acme.Tool (ApiNotCompared, analysis.json)*: it does not compile. *")]
+    [Arguments("none", "null", "[\"The method A.B()\"]", "*(ApiNotCompared, analysis.json)*: changed declarations: The method A.B(). *")]
+    [Arguments("minor", "null", "[]", null)]
+    [Arguments("major", "\"it does not compile\"", "[]", null)]
+    public async Task A_public_api_the_analysis_could_not_compare_stops_a_stable_build_only(string bump, string note, string declarations, string? message)
+    {
+        File.WriteAllText(Path.Combine(this.Directory, "analysis.json"), $$$"""{"bump":"{{{bump}}}","packages":[{"id":"Acme.Tool","apiCompared":false,"apiNote":{{{note}}},"changedDeclarations":{{{declarations}}}}]}""");
+        using var server = new FakeServer();
+        var store = new FakeStore { Local = [Tag("1.3.0", BaseCommit)] };
+        var (context, _, _) = this.Context(server, store);
+        var lease = Guid.NewGuid().ToString();
+
+        var prerelease = await ConcludeCommand.RunAsync(context, Conclude("development.json", Leases.None, x => x with { Analysis = "analysis.json" }), CancellationToken.None);
+        var stable = () => ConcludeCommand.RunAsync(context, Conclude("production.json", lease, x => x with { Analysis = "analysis.json" }), CancellationToken.None);
+
+        prerelease.Should().Be(0, "a prerelease only previews the version");
+        if (message == null)
+        {
+            await stable.Should().NotThrowAsync();
+            store.Reserves.Should().ContainSingle();
+        }
+        else
+        {
+            await stable.Should().ThrowAsync<FormatException>().WithMessage(message);
+            store.Reserves.Should().BeEmpty();
+            server.Releases.Should().Equal(lease);
+        }
+    }
+
+    [Test]
     [Arguments("missing.props", "The manifest '*missing.props' doesn't exist.")]
     [Arguments("versioneer.yml", "vnr can't read or write versions in 'versioneer.yml'.*")]
     [Arguments("Cargo.toml", "*Cargo.toml*")]

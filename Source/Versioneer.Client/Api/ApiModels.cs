@@ -110,11 +110,25 @@ internal sealed record Problem(string? Title, int? Status, string? Detail, strin
 
 /// <summary>
 /// The parts of an sva result file (<c>sva --output</c>) that <c>vnr conclude --analysis</c> reads (ADR 0024): the
-/// top-level bump and whether it is within sva's <c>--max-bump</c>; other properties are ignored.
+/// top-level bump, whether it is within sva's <c>--max-bump</c>, the commit it compared with and the packages whose
+/// public API it couldn't compare; other properties are ignored.
 /// </summary>
 /// <param name="Bump">The bump in lower case (<c>none</c>, <c>patch</c>, <c>minor</c> or <c>major</c>), or <c>null</c> for none.</param>
 /// <param name="BumpAllowed">Whether the bump is within sva's <c>--max-bump</c>; <c>null</c> when sva had none.</param>
-internal sealed record AnalysisResult(string? Bump, bool? BumpAllowed);
+/// <param name="Base">What the sources were compared with, or <c>null</c> when sva only compared packages.</param>
+/// <param name="Packages">The compared packages.</param>
+internal sealed record AnalysisResult(string? Bump, bool? BumpAllowed, AnalysisBase? Base = null, IReadOnlyList<AnalysisPackage>? Packages = null);
+
+/// <summary>The base of an sva result.</summary>
+/// <param name="Commit">The full name of its commit.</param>
+internal sealed record AnalysisBase(string? Commit);
+
+/// <summary>A package of an sva result.</summary>
+/// <param name="Id">The package's ID.</param>
+/// <param name="ApiCompared">Whether its public API was compared.</param>
+/// <param name="ApiNote">Why its public API couldn't be compared, or <c>null</c>.</param>
+/// <param name="ChangedDeclarations">The changed declarations sva took to leave the public API as it is, because it wasn't compared.</param>
+internal sealed record AnalysisPackage(string? Id, bool? ApiCompared, string? ApiNote, IReadOnlyList<string>? ChangedDeclarations);
 
 /// <summary>Source-generated JSON for the API types (no reflection, for Native AOT).</summary>
 [JsonSourceGenerationOptions(System.Text.Json.JsonSerializerDefaults.Web, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]

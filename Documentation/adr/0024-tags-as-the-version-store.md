@@ -80,10 +80,13 @@ reservation still happen one build at a time.
    New options `--remote`, `--run`, `--run-attempt`, `--offline` and `--force-version`. On a prerelease stage it takes
    no lease and writes the base fields from (3).
 9. **`vnr conclude`** numbers locally for every stage. The bump comes from `--analysis <sva result file>` (a missing
-   file is no bump, `bumpAllowed: false` fails) or `--bump`, not both. On a stable stage it requires the full history,
-   fetches again, reuses the version of a re-run (same commit required; `{Reused}` = `true`, no push), refuses a second
-   release of a commit, numbers with `ReleaseNumbering` (below), renews the lease and needs it to last another 60 s
-   (the fence), checks the remote for the version's tag or marker, reserves (4) and releases the lease. On a prerelease
+   file is no bump, `bumpAllowed: false` fails) or `--bump`, not both. A stable build also fails when the result's base
+   commit isn't the release base (`ReleaseBaseChanged`): the fetch below can drop the marker of a run that failed after
+   `vnr prepare` had found it, and the bump would then lack that run's API changes; and when sva couldn't compare a
+   public API and the bump isn't `major` (`ApiNotCompared`). On a stable stage it requires the full history, fetches
+   again, reuses the version of a re-run (same commit required; `{Reused}` = `true`, no push), refuses a second release
+   of a commit, numbers with `ReleaseNumbering` (below), renews the lease and needs it to last another 60 s (the fence),
+   checks the remote for the version's tag or marker, reserves (4) and releases the lease. On a prerelease
    stage, and for the built-in stage `none`, it numbers from (3) with the runner's UTC clock, without a push or the
    server. New output `{MarkerId}` (the marker's object; empty when a re-run reuses an earlier attempt's marker, so
    that attempt's marker can't be deleted through it); `{LineMoved}` is `true` for a stable version without A or
@@ -382,6 +385,9 @@ Made while removing `vnr latest` and `vnr status` (decision 13):
   imports through the API too, below).
 - `ImportVerb` had a file of its own (`ImportVerb.cs`, as `PrepareVerb.cs` and `CompleteVerb.cs`; deleted with
   `vnr import`, below); the empty marker class `VersionVerbs` is gone.
+- `vnr conclude` refuses a stable build whose analysis compared with another commit than the release base
+  (`ReleaseBaseChanged`), instead of counting on from the dropped version, and one whose public API sva couldn't compare
+  (`ApiNotCompared`), instead of sva failing itself. A prerelease goes on in both cases.
 - The README's sample pipeline pushes with `spt push … --skip-duplicate`, so a re-run after a partial publish skips
   what is on the feed; the plan's §14 uses the README's step names (`Prepare`, `Complete`, an unnamed release step).
 

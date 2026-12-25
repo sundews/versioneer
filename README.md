@@ -155,7 +155,7 @@ permissions: { contents: write, id-token: write }
 defaults: { run: { shell: pwsh } }   # in bash, write $GITHUB_OUTPUT instead of $env:GITHUB_OUTPUT
 steps:
   - uses: actions/checkout@v7
-    with: { fetch-depth: 0 }
+    with: { ref: '${{ github.sha }}', fetch-depth: 0 } # by commit: a tag that started the build may be gone in a re-run
   - name: Prepare
     id: prepare
     run: vnr prepare -o ">|lease={Lease}{NL}" --output-file $env:GITHUB_OUTPUT
@@ -271,7 +271,10 @@ the right to push `refs/tags/` and the marker prefix; a host that hides the mark
   from `--analysis`, sva's result file (its `bump`; a missing file is no bump, and `bumpAllowed: false` fails), or from
   `--bump`, not both; without either, from the commit message (`bump` in `versioneer.yml`, `--bump-input`). `none` and (on `three-part`) `patch`
   give the next number in A's line, `minor` and `major` A's next minor or major; a calendar scheme ignores a bump from
-  `--analysis`, its line follows the date. On a stable stage it needs the full history, fetches again, and fails with
+  `--analysis`, its line follows the date. On a stable stage it also reads from the result what sva compared: a commit
+  other than A's fails with `ReleaseBaseChanged` (another run dropped its version after `vnr prepare` had found it as A;
+  re-run the job), and a public API sva couldn't compare fails with `ApiNotCompared` unless the bump is `major` already,
+  since sva only warns there and its bump may be too low. On a stable stage it needs the full history, fetches again, and fails with
   `OutOfOrder` when the target line has a release tag or marker above A (an older commit built after a newer release,
   or another run's marker this history doesn't contain; a maintenance line, 18.0.5 from 18.0.4 while main is at 19.x,
   is fine), and the same way when releases exist but none is on the history. It then renews the lease once more and
@@ -314,7 +317,7 @@ permissions: { contents: write, id-token: write }
 defaults: { run: { shell: pwsh } }   # in bash, write $GITHUB_OUTPUT instead of $env:GITHUB_OUTPUT
 steps:
   - uses: actions/checkout@v7
-    with: { fetch-depth: 0 }
+    with: { ref: '${{ github.sha }}', fetch-depth: 0 } # by commit: a tag that started the build may be gone in a re-run
   - name: Stage
     id: stage
     run: >
